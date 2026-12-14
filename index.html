@@ -56,6 +56,14 @@ iframe{
     background:white;
     border-radius:8px;
 }
+
+.load-status{
+    margin-top:20px;
+}
+
+.load-status button{
+    margin-left:8px;
+}
 </style>
 </head>
 
@@ -67,37 +75,92 @@ iframe{
 
     <div id="toolMenu" class="tools"></div>
 
-    <iframe id="toolFrame"></iframe>
+    <div id="loadStatus" class="load-status" role="status" hidden>
+        <span id="loadMessage"></span>
+        <button id="retryButton" type="button" hidden>重試</button>
+    </div>
+
+    <iframe id="toolFrame" title="工具內容" hidden></iframe>
 
 </div>
 
 <script>
 
-fetch('./tools.json')
-.then(r=>r.json())
-.then(tools=>{
+const menu=document.getElementById('toolMenu');
+const frame=document.getElementById('toolFrame');
+const loadStatus=document.getElementById('loadStatus');
+const loadMessage=document.getElementById('loadMessage');
+const retryButton=document.getElementById('retryButton');
+let loadTimer;
+let currentTool;
 
-    const menu=document.getElementById('toolMenu');
-    const frame=document.getElementById('toolFrame');
+function showStatus(message,retry){
+    loadStatus.hidden=false;
+    loadMessage.textContent=message;
+    retryButton.hidden=!retry;
+    retryButton.onclick=retry || null;
+}
 
-    tools.forEach(tool=>{
+function loadTool(tool){
+    currentTool=tool;
+    clearTimeout(loadTimer);
+    frame.hidden=true;
+    showStatus(`正在載入「${tool.name}」…`);
 
-        const btn=document.createElement('button');
+    loadTimer=setTimeout(()=>{
+        showStatus(`「${tool.name}」載入時間較長，請檢查網路後重試。`,()=>loadTool(tool));
+    },10000);
 
-        btn.className='tool-btn';
-        btn.innerText=tool.name;
+    frame.src=tool.url;
+}
 
-        btn.onclick=()=>{
-            frame.src=tool.url;
-        };
+frame.onload=()=>{
+    if(!currentTool) return;
 
-        menu.appendChild(btn);
-    });
-
-    if(tools.length>0){
-        frame.src=tools[0].url;
+    try{
+        const doc=frame.contentDocument;
+        if(!doc || !doc.body || !doc.body.hasChildNodes()){
+            throw new Error('工具頁面內容為空');
+        }
+    }catch(error){
+        clearTimeout(loadTimer);
+        showStatus(`「${currentTool.name}」載入失敗，請重試。`,()=>loadTool(currentTool));
+        return;
     }
-});
+
+    clearTimeout(loadTimer);
+    loadStatus.hidden=true;
+    frame.hidden=false;
+};
+
+async function loadMenu(){
+    showStatus('正在載入工具清單…');
+    try{
+        const response=await fetch('./tools.json');
+        if(!response.ok) throw new Error(`HTTP ${response.status}`);
+        const tools=await response.json();
+
+        menu.replaceChildren();
+        tools.forEach(tool=>{
+            const btn=document.createElement('button');
+            btn.className='tool-btn';
+            btn.innerText=tool.name;
+            btn.onclick=()=>loadTool(tool);
+            menu.appendChild(btn);
+        });
+
+        if(tools.length>0){
+            loadTool(tools[0]);
+        }else{
+            showStatus('工具清單為空。');
+        }
+    }catch(error){
+        console.error('工具清單載入失敗：',error);
+        showStatus('工具清單載入失敗，請檢查網路後重試。',loadMenu);
+    }
+}
+
+loadMenu();
 
 </script>
 
