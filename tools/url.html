@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>URL 還原</title>
+<title>URL 還原與編碼</title>
 <style>
 body{
     font-family:"Segoe UI","Microsoft JhengHei",sans-serif;
@@ -65,13 +65,14 @@ button:hover{
 </head>
 <body>
 <div class="container">
-    <h2>URL 還原</h2>
-    <p>貼上經過百分比編碼的網址，還原一層編碼。</p>
-    <label for="input">編碼後的網址</label>
+    <h2>URL 還原與編碼</h2>
+    <p>貼上文字或網址進行百分比編碼，或還原一層編碼。</p>
+    <label for="input">輸入文字或網址</label>
     <textarea id="input" placeholder="例如：https%3A%2F%2Fexample.com%2F"></textarea>
     <button type="button" onclick="decodeUrl()">立即還原</button>
+    <button type="button" onclick="encodeUrl()">百分比編碼</button>
     <p id="status" role="status"></p>
-    <label for="output">還原結果</label>
+    <label for="output">轉換結果</label>
     <textarea id="output" readonly></textarea>
 </div>
 <script>
@@ -93,6 +94,27 @@ function decodeUrl(){
     }catch(error){
         if(!(error instanceof URIError)) throw error;
         status.textContent="網址包含無效的百分比編碼，請檢查輸入內容。";
+    }
+}
+
+function encodeUrl(){
+    const input=document.getElementById("input").value;
+    const output=document.getElementById("output");
+    const status=document.getElementById("status");
+
+    output.value="";
+    status.textContent="";
+
+    if(!input){
+        status.textContent="請輸入要編碼的文字或網址。";
+        return;
+    }
+
+    try{
+        output.value=encodeURIComponent(input);
+    }catch(error){
+        if(!(error instanceof URIError)) throw error;
+        status.textContent="文字包含無效的字元，無法編碼。";
     }
 }
 </script>
