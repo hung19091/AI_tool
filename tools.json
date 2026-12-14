@@ -8,6 +8,10 @@
         "url":"tools/json.html"
     },
     {
+        "name":"URL 還原",
+        "url":"tools/url.html"
+    },
+    {
         "name":"TFS Compare",
         "url":"tools/compare.html"
     }
