@@ -12,6 +12,10 @@
         "url":"tools/url.html"
     },
     {
+        "name":"HTML 編碼",
+        "url":"tools/html.html"
+    },
+    {
         "name":"TFS Compare",
         "url":"tools/compare.html"
     }
