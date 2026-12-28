@@ -487,6 +487,24 @@ describe("Excel 解析與匯出", () => {
         expect(mapping.C2.v).toBe("990011");
     });
 
+    it("一對一配對的 Excel 關係公式不會因計入自身而產生 WARNING", () => {
+        const analysis = analyzeRecords([
+            record("r1", "610340", "舊單位", "old", { remark: "改隸更為680402" }),
+            record("r2", "680402", "新單位", "new")
+        ], 2027);
+        const checks = runIntegrityChecks(analysis.records, analysis.rows, 2027);
+        const result = exportWorkbook(XLSX, analysis.records, analysis.rows, checks, 2027);
+        const mapping = result.workbook.Sheets["單位舊新對照"];
+        const test = result.workbook.Sheets["Excel測試"];
+
+        expect(checks.find((check) => check.id === "many-to-one").status).toBe("PASS");
+        expect(checks.find((check) => check.id === "one-to-many").status).toBe("PASS");
+        expect(mapping.P2.f).toContain(">1");
+        expect(mapping.Q2.f).toContain(">1");
+        expect(test.B9.f).toContain("SUM('單位舊新對照'!$P$2:$P$");
+        expect(test.B10.f).toContain("SUM('單位舊新對照'!$Q$2:$Q$");
+    });
+
     it("待分類資料缺欄或有公式時明確標示，不輸出成無說明的空白列", async () => {
         const source = record("r1", "", "", "review", {
             parseWarnings: ["單位代號儲存格是公式；公式未執行且不採用快取值。"]

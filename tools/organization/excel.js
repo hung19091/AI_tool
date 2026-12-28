@@ -275,8 +275,8 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
     const mappingLast = Math.max(2, sortedRows.length + 1);
     for (let index = 0; index < sortedRows.length; index += 1) {
         const excelRow = index + 2;
-        mappingSheet[`P${excelRow}`] = formulaCell(`IF(AND(A${excelRow}<>"",C${excelRow}<>""),COUNTIFS($C$2:$C$${mappingLast},C${excelRow},$A$2:$A$${mappingLast},"<>"),0)`, "n");
-        mappingSheet[`Q${excelRow}`] = formulaCell(`IF(AND(A${excelRow}<>"",C${excelRow}<>""),COUNTIFS($A$2:$A$${mappingLast},A${excelRow},$C$2:$C$${mappingLast},"<>"),0)`, "n");
+        mappingSheet[`P${excelRow}`] = formulaCell(`IF(AND(A${excelRow}<>"",C${excelRow}<>""),IF(COUNTIFS($C$2:$C$${mappingLast},C${excelRow},$A$2:$A$${mappingLast},"<>")>1,1,0),0)`, "n");
+        mappingSheet[`Q${excelRow}`] = formulaCell(`IF(AND(A${excelRow}<>"",C${excelRow}<>""),IF(COUNTIFS($A$2:$A$${mappingLast},A${excelRow},$C$2:$C$${mappingLast},"<>")>1,1,0),0)`, "n");
     }
     const mappingWidths = [17, 43, 17, 43, 31, 18, 74, 56, 56, 40, 40, 40];
     mappingSheet["!cols"] = mappingHeaders.map((header, index) => ({
