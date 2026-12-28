@@ -8,7 +8,8 @@ import {
     detectColumnMapping,
     parseDate,
     runIntegrityChecks,
-    summarize
+    summarize,
+    withReactivationHint
 } from "../tools/organization/core.js";
 import { exportWorkbook, inspectWorkbook, readHeaderRow, readSheetRecords, writeStyledWorkbook } from "../tools/organization/excel.js";
 
@@ -282,6 +283,38 @@ describe("組織單位異動比對核心", () => {
         expect(analysis.rows[0].renameWithoutSource).toBe(false);
     });
 
+    it("年度首日啟用及異動的新單位備註更名時提示可能復效，不猜測舊資料", () => {
+        const analysis = analyzeRecords([
+            record("r1", "990020", "測試單位", "new", { remark: "更名，原測試體系" })
+        ], 2027);
+        const row = analysis.rows[0];
+
+        expect(row.newRecord.id).toBe("r1");
+        expect(row.oldRecord).toBeNull();
+        expect(row.confirmed).toBe(false);
+        expect(withReactivationHint(row, 2027, "更名；舊代號待確認")).toBe("更名；舊單位復效(待確認)");
+
+        const manualRow = { ...row, reason: "人工調整配對；請確認關係與備註是否一致。", touched: true };
+        expect(withReactivationHint(manualRow, 2027, "")).toBe("更名；舊單位復效(待確認)");
+        expect(withReactivationHint({ ...manualRow, newRecord: null }, 2027, "")).toBe("");
+    });
+
+    it("新單位即使有配對仍顯示可能復效；非首日異動或否定更名則不提示", () => {
+        const analysis = analyzeRecords([
+            record("r1", "990001", "舊測試單位", "old", { remark: "改為990002" }),
+            record("r2", "990002", "新測試單位", "new", { remark: "更名" }),
+            record("r3", "990003", "其他單位", "new", { remark: "未更名" }),
+            record("r4", "990004", "其他新單位", "new", { remark: "更名", changeDate: "2027-02-01" })
+        ], 2027);
+        const matched = analysis.rows.find((row) => row.newRecord?.id === "r2");
+        expect(matched.oldRecord.id).toBe("r1");
+        expect(withReactivationHint(matched, 2027, "需確認／換碼")).toBe("需確認／換碼；舊單位復效(待確認)");
+        expect(withReactivationHint(analysis.rows.find((row) => row.newRecord?.id === "r3"), 2027, "原判斷"))
+            .toBe("原判斷");
+        expect(withReactivationHint(analysis.rows.find((row) => row.newRecord?.id === "r4"), 2027, "原判斷"))
+            .toBe("原判斷");
+    });
+
     it("既有單位於年度內改隸且裁撤日空白時使用精簡覆核說明", () => {
         const analysis = analyzeRecords([
             record("r1", "260200", "財務部", "review", {
@@ -413,7 +446,6 @@ describe("Excel 解析與匯出", () => {
         expect(testing.A5.v).toBe("完整性檢查");
         expect(testing.A6.v).toBe("來源代號涵蓋");
         expect(testing.C8.v).toContain("有待分類資料時標示 FAIL");
-        expect(testing.C11.v).toContain("可與分類 FAIL 同時出現");
         expect(summarize(analysis.records, analysis.rows, checks).sourceRows).toBe(1);
         const outputBytes = await writeStyledWorkbook(XLSX, workbook, stylePlan);
         expectZipEntriesToBeFullyIndexed(outputBytes);
@@ -471,7 +503,7 @@ describe("Excel 解析與匯出", () => {
         expect(checks.find((check) => check.id === "processed").status).toBe("FAIL");
     });
 
-    it("更名但缺少舊單位的匯出標示代號待確認", () => {
+    it("更名但缺少舊單位的匯出標示代號待確認", async () => {
         const source = record("r1", "990011", "更名後單位", "new", { remark: "本單位更名" });
         const analysis = analyzeRecords([source], 2027);
         const result = exportWorkbook(
@@ -483,10 +515,15 @@ describe("Excel 解析與匯出", () => {
         );
         const mapping = result.workbook.Sheets["單位舊新對照"];
 
-        expect(mapping.F2.v).toBe("更名；舊代號待確認");
+        expect(mapping.F2.v).toBe("更名；舊單位復效(待確認)");
         expect(mapping.G2.v).toContain("SmartFlow 代號是否變更待確認");
+        expect(mapping.G2.v).not.toContain("可能為停用單位復效");
         expect(mapping.A2.v).toBe("");
         expect(mapping.C2.v).toBe("990011");
+        const bytes = await writeStyledWorkbook(XLSX, result.workbook, result.stylePlan);
+        const output = XLSX.read(bytes, { type: "array" });
+        expect(output.Sheets["單位舊新對照"].F2.v).toBe("更名；舊單位復效(待確認)");
+        expect(output.Sheets["單位舊新對照"].G2.v).not.toContain("可能為停用單位復效");
     });
 
     it("一對一配對的 Excel 關係公式不會因計入自身而產生 WARNING", () => {

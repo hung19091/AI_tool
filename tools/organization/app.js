@@ -7,7 +7,8 @@ import {
     recordRole,
     runIntegrityChecks,
     sortComparisonRows,
-    summarize
+    summarize,
+    withReactivationHint
 } from "./core.js";
 import { exportWorkbook, inspectWorkbook, readHeaderRow, readSheetRecords, writeStyledWorkbook } from "./excel.js";
 
@@ -491,11 +492,12 @@ function makeComparisonRow(row) {
     tr.dataset.row = row.id;
     tr.append(makeUnitCell(row, "oldRecord"), makeUnitCell(row, "newRecord"));
     const judgment = node("td", "judgment-cell", row.judgment);
-    const sf = node("td", "", row.smartFlowUnchanged
+    const sfLabel = row.smartFlowUnchanged
         ? "免換碼"
         : row.oldRecord && row.newRecord
             ? "需確認"
-            : row.renameWithoutSource ? "更名；舊代號待確認" : "—");
+            : row.renameWithoutSource ? "更名；舊代號待確認" : "—";
+    const sf = node("td", "", withReactivationHint(row, state.year, sfLabel));
     const reason = node("td", "reason-cell", row.reason || "—");
     if (row.unclassifiedRecord) {
         const record = row.unclassifiedRecord;
@@ -566,6 +568,7 @@ function makeComparisonRow(row) {
 function rowSearchText(row) {
     return [
         row.judgment, row.reason,
+        withReactivationHint(row, state.year, ""),
         row.oldRecord?.normalizedCode, row.oldRecord?.unitName, row.oldRecord?.remark,
         row.newRecord?.normalizedCode, row.newRecord?.unitName, row.newRecord?.remark,
         row.unclassifiedRecord?.normalizedCode, row.unclassifiedRecord?.unitName,

@@ -1,4 +1,4 @@
-import { FIELD_DEFINITIONS, detectHeaderRow, detectColumnMapping, normalizeCode, parseDate } from "./core.js";
+import { FIELD_DEFINITIONS, detectHeaderRow, detectColumnMapping, normalizeCode, parseDate, withReactivationHint } from "./core.js";
 import { writeStyledWorkbook } from "./xlsx-style.js";
 
 export { writeStyledWorkbook };
@@ -251,11 +251,11 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
             newRecord ? newRecord.normalizedCode || (suggestedNewRecord ? "（無代號）" : "") : "",
             newRecord ? newRecord.unitName || (suggestedNewRecord ? "（無名稱）" : "") : "",
             row.judgment,
-            row.smartFlowUnchanged
+            withReactivationHint(row, year, row.smartFlowUnchanged
                 ? "免換碼"
                 : row.oldRecord && row.newRecord
                     ? "需確認／換碼"
-                    : row.renameWithoutSource ? "更名；舊代號待確認" : "",
+                    : row.renameWithoutSource ? "更名；舊代號待確認" : ""),
             row.reason,
             newRecord?.remark ?? "",
             oldRecord?.remark ?? "",

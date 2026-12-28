@@ -115,6 +115,19 @@ function hasPositiveRenameRemark(note) {
         !/(?:尚未|未|無|沒有|非|不(?:再)?|取消|撤銷)\s*(?:更名|改名)|(?:更名|改名)\s*(?:取消|撤銷|作廢)/.test(text);
 }
 
+export function withReactivationHint(row, year, smartFlowLabel) {
+    const record = row.newRecord ?? (row.suggestedRole === "new" ? row.unclassifiedRecord : null);
+    const date = `${year}-01-01`;
+    const possibleReactivation = record &&
+        record.changeDate === date &&
+        record.effectiveDate === date &&
+        hasPositiveRenameRemark(record.remark);
+    if (!possibleReactivation) return smartFlowLabel;
+    return row.oldRecord && row.newRecord
+        ? `${smartFlowLabel}；舊單位復效(待確認)`
+        : "更名；舊單位復效(待確認)";
+}
+
 function isExistingUnitChange(record, year) {
     const note = String(record.remark ?? "");
     const transferMentioned = /改隸|轉隸/.test(note) &&
