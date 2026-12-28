@@ -6,6 +6,7 @@ import {
     analyzeRecords,
     createEffectiveRecords,
     detectColumnMapping,
+    pairHasConflict,
     parseDate,
     runIntegrityChecks,
     summarize,
@@ -79,6 +80,13 @@ function expectZipEntriesToBeFullyIndexed(bytes) {
     expect(localOffsets).toEqual(centralOffsets);
 }
 
+function workbookXmlEntry(bytes, path) {
+    const zip = XLSX.CFB.read(bytes, { type: "array" });
+    const index = zip.FullPaths.findIndex((entry) => entry.endsWith(path));
+    expect(index).toBeGreaterThanOrEqual(0);
+    return new TextDecoder().decode(zip.FileIndex[index].content);
+}
+
 describe("組織單位異動比對核心", () => {
     it("前六碼相同時標示 SmartFlow 免換碼，並保留名稱差異待確認", () => {
         const analysis = analyzeRecords([
@@ -125,6 +133,28 @@ describe("組織單位異動比對核心", () => {
         expect(analysis.rows.some((row) => row.oldRecord && row.newRecord)).toBe(false);
         expect(analysis.rows.every((row) => !row.confirmed)).toBe(true);
         expect(analysis.rows.find((row) => row.oldRecord)?.reason).toContain("有多筆同名單位");
+        expect(analysis.records.every((item) => item.explicitMappingConflict)).toBe(true);
+    });
+
+    it("明確指定代號找不到及多個來源指定同一目標時標記明確衝突", () => {
+        const missing = analyzeRecords([
+            record("r1", "610340", "舊單位甲", "old", { remark: "改隸更為680402" })
+        ], 2027);
+        expect(missing.records[0].explicitMappingConflict).toBe(true);
+
+        const shared = analyzeRecords([
+            record("r1", "610340", "舊單位甲", "old", { remark: "改隸更為680402" }),
+            record("r2", "610341", "舊單位乙", "old", { remark: "改隸更為680402" }),
+            record("r3", "680402", "新單位", "new")
+        ], 2027);
+        expect(shared.records.every((item) => item.explicitMappingConflict)).toBe(true);
+        expect(shared.rows.every((row) => !row.confirmed)).toBe(true);
+
+        const resolved = analyzeRecords([
+            missing.records[0],
+            record("r2", "680402", "新單位", "new")
+        ], 2027);
+        expect(resolved.records.every((item) => !item.explicitMappingConflict)).toBe(true);
     });
 
     it("備註目標名稱只有近似而非完全相同時仍待人工確認", () => {
@@ -461,9 +491,10 @@ describe("Excel 解析與匯出", () => {
         expect(mapping.I2.v).toBe("'=HYPERLINK(\"https://example.invalid\")");
         expect(mapping.I2.f).toBeUndefined();
         expect(testing.F14.f).toContain("COUNTIF");
-        expect(testing.A5.v).toBe("完整性檢查");
-        expect(testing.A6.v).toBe("來源代號涵蓋");
-        expect(testing.C8.v).toContain("有待分類資料時標示 FAIL");
+        expect(testing.A5.v).toBe("測試報告");
+        expect(["A6", "A7", "A8", "A9", "A10"].map((cell) => testing[cell].v))
+            .toEqual(["資料完整性", "代號唯一性", "明確配對衝突", "人工待確認", "業務分類完成度"]);
+        expect(testing.C8.v).toContain("不保證所有配對正確");
         expect(summarize(analysis.records, analysis.rows, checks).sourceRows).toBe(1);
         const outputBytes = await writeStyledWorkbook(XLSX, workbook, stylePlan);
         expectZipEntriesToBeFullyIndexed(outputBytes);
@@ -478,6 +509,30 @@ describe("Excel 解析與匯出", () => {
         expect(output.Sheets["單位舊新對照"].I2.s.fgColor.rgb).toBe("FBE8E8");
         expect(stylePlan.sheets[0].freezePane).toEqual({ xSplit: 2, ySplit: 1 });
         expect(output.Sheets["單位舊新對照"]["!cols"][1].wch).toBe(43);
+        const sheetXml = workbookXmlEntry(outputBytes, "xl/worksheets/sheet2.xml");
+        const stylesXml = workbookXmlEntry(outputBytes, "xl/styles.xml");
+        const bookXml = workbookXmlEntry(outputBytes, "xl/workbook.xml");
+        expect(sheetXml).toContain('<conditionalFormatting sqref="B6:B10">');
+        expect(sheetXml).toContain('<conditionalFormatting sqref="I14:I14">');
+        expect(sheetXml.indexOf("<mergeCells")).toBeGreaterThan(-1);
+        expect(sheetXml.indexOf("<ignoredErrors")).toBeGreaterThan(-1);
+        expect(sheetXml.indexOf("<mergeCells")).toBeLessThan(sheetXml.indexOf("<conditionalFormatting"));
+        expect(sheetXml.lastIndexOf("</conditionalFormatting>")).toBeLessThan(sheetXml.indexOf("<ignoredErrors"));
+        expect(sheetXml).toContain('LEFT(B6,7)="WARNING"');
+        expect(sheetXml).toContain('I14="FAIL"');
+        expect(stylesXml).toContain('<dxfs count="3">');
+        const differentialStyles = [...stylesXml.matchAll(/<dxf>([\s\S]*?)<\/dxf>/g)].map((match) => match[1]);
+        expect(differentialStyles).toEqual([
+            '<fill><patternFill><bgColor rgb="FFE1F2E6"/></patternFill></fill>',
+            '<fill><patternFill><bgColor rgb="FFFBE8E8"/></patternFill></fill>',
+            '<fill><patternFill><bgColor rgb="FFFFF0CC"/></patternFill></fill>'
+        ]);
+        for (const cell of ["B6", "I14"]) {
+            expect(sheetXml).toContain(`dxfId="0" priority="${cell === "B6" ? 1 : 4}"><formula>OR(${cell}="PASS",`);
+            expect(sheetXml).toContain(`dxfId="1" priority="${cell === "B6" ? 2 : 5}"><formula>${cell}="FAIL"`);
+            expect(sheetXml).toContain(`dxfId="2" priority="${cell === "B6" ? 3 : 6}"><formula>OR(LEFT(${cell},7)="WARNING"`);
+        }
+        expect(bookXml).toContain('<calcPr calcMode="auto" fullCalcOnLoad="1" forceFullCalc="1"/>');
     });
 
     it("匯出待分類單位時，代號名稱來源顯示在對照表可見欄位", async () => {
@@ -558,8 +613,73 @@ describe("Excel 解析與匯出", () => {
         expect(checks.find((check) => check.id === "one-to-many").status).toBe("PASS");
         expect(mapping.P2.f).toContain(">1");
         expect(mapping.Q2.f).toContain(">1");
-        expect(test.B9.f).toContain("SUM('單位舊新對照'!$P$2:$P$");
-        expect(test.B10.f).toContain("SUM('單位舊新對照'!$Q$2:$Q$");
+        expect(test.C9.f).toContain("SUM('單位舊新對照'!$P$2:$P$");
+        expect(test.C9.f).toContain("SUM('單位舊新對照'!$Q$2:$Q$");
+    });
+
+    it("報告涵蓋缺漏、解析警告、重複、待分類與每列待確認計數", () => {
+        const analysis = analyzeRecords([
+            record("r1", "430105", "單位甲", "new", { parseWarnings: ["日期無法解析"] }),
+            record("r2", "430105", "單位乙", "new"),
+            record("r3", "990000", "待分類單位", "review")
+        ], 2027);
+        const rows = analysis.rows.filter((row) => row.newRecord?.id !== "r2");
+        const conflictRow = rows.find((row) => row.newRecord?.id === "r1");
+        expect(conflictRow.conflict).toBe(true);
+        expect(conflictRow.confirmed).toBe(false);
+        const { workbook } = exportWorkbook(XLSX, analysis.records, rows, [], 2027);
+        const mapping = workbook.Sheets["單位舊新對照"];
+        const test = workbook.Sheets["Excel測試"];
+
+        expect(mapping.R2.v).toBe("否");
+        expect(mapping.S2.v).toBe("是");
+        expect(test.B9.f).toContain('SUMPRODUCT(--(');
+        expect(test.B9.f).toContain(`('單位舊新對照'!$R$2:$R$3="否")+('單位舊新對照'!$S$2:$S$3="是")>0`);
+        expect(test.F15.f).toContain("'單位舊新對照'!$M:$O");
+        expect([mapping.M2.v, mapping.N2.v, mapping.O2.v, mapping.M3.v, mapping.N3.v, mapping.O3.v])
+            .not.toContain(test.J15.v);
+        expect(test.B6.f).toContain('COUNTIF(I14:I16,"FAIL")');
+        expect(test.I14.f).toContain('M14="是"');
+        expect(test.M14.v).toBe("是");
+        expect(test.G14.f).toContain('COUNTIF($E$14:$E$16,E14)>1');
+        expect(test.E14.v).toBe(test.E15.v);
+        expect(test.K16.v).toBe("review");
+        expect(test.B10.f).toContain('COUNTIF(H14:H16,"是")=3');
+        expect(test.H16.f).toContain('K16="old"');
+        expect(test.C10.f).toContain(" / 3 筆來源列");
+    });
+
+    it("明確指定衝突與新舊備註矛盾獨立匯出，未涵蓋來源仍保留衝突標記", () => {
+        const missing = analyzeRecords([
+            record("r1", "610340", "舊單位", "old", { remark: "改隸更為680402" })
+        ], 2027);
+        const missingTest = exportWorkbook(XLSX, missing.records, [], [], 2027).workbook.Sheets["Excel測試"];
+        expect(missingTest.N14.v).toBe("是");
+        expect(missingTest.B8.f).toContain('COUNTIF(N14:N14,"是")>0');
+
+        const contradictory = analyzeRecords([
+            record("r1", "610340", "舊單位", "old", { remark: "裁撤，改隸更為680402" }),
+            record("r2", "680402", "新單位", "new", { remark: "未裁撤" })
+        ], 2027);
+        const result = exportWorkbook(XLSX, contradictory.records, contradictory.rows, [], 2027);
+        expect(result.workbook.Sheets["單位舊新對照"].T2.v).toBe("是");
+        expect(result.workbook.Sheets["Excel測試"].B8.f).toContain("'單位舊新對照'!$T$2:$T$2");
+    });
+
+    it("人工選擇不同於明確指定的新單位時保留衝突", () => {
+        const analysis = analyzeRecords([
+            record("r1", "610340", "舊單位", "old", { remark: "改隸更為680402" }),
+            record("r2", "680402", "指定新單位", "new"),
+            record("r3", "680403", "其他新單位", "new")
+        ], 2027);
+        const [oldRecord, target, other] = analysis.records;
+        expect(pairHasConflict(oldRecord, target, analysis.records)).toBe(false);
+        expect(pairHasConflict(oldRecord, other, analysis.records)).toBe(true);
+        const wrongRow = { ...analysis.rows[0], newRecord: other, conflict: false, confirmed: true };
+        const result = exportWorkbook(XLSX, analysis.records, [wrongRow], [], 2027);
+        const mapping = result.workbook.Sheets["單位舊新對照"];
+        expect(mapping.S2.v).toBe("是");
+        expect(mapping.T2.v).toBe("是");
     });
 
     it("待分類資料缺欄或有公式時明確標示，不輸出成無說明的空白列", async () => {
@@ -613,4 +733,9 @@ it.skipIf(!existsSync(samplePath))("本機真實 Excel 回歸：欄位、來源�
     expect(records).toHaveLength(94);
     expect(records.every((item) => item.sourceSheet === "Sheet1" && item.sourceRow > 1)).toBe(true);
     expect(analysis.duplicateCodeGroups).toBeGreaterThan(0);
+    const result = exportWorkbook(XLSX, analysis.records, analysis.rows, [], 2027);
+    const output = await writeStyledWorkbook(XLSX, result.workbook, result.stylePlan);
+    const sheetXml = workbookXmlEntry(output, "xl/worksheets/sheet2.xml");
+    expect(sheetXml.indexOf("<ignoredErrors")).toBeGreaterThan(-1);
+    expect(sheetXml.lastIndexOf("</conditionalFormatting>")).toBeLessThan(sheetXml.indexOf("<ignoredErrors"));
 });

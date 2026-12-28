@@ -36,7 +36,11 @@ const STYLES_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>
 </cellXfs>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
-<dxfs count="0"/>
+<dxfs count="3">
+<dxf><fill><patternFill><bgColor rgb="FFE1F2E6"/></patternFill></fill></dxf>
+<dxf><fill><patternFill><bgColor rgb="FFFBE8E8"/></patternFill></fill></dxf>
+<dxf><fill><patternFill><bgColor rgb="FFFFF0CC"/></patternFill></fill></dxf>
+</dxfs>
 <tableStyles count="0" defaultTableStyle="TableStyleMedium2" defaultPivotStyle="PivotStyleLight16"/>
 </styleSheet>`;
 
@@ -359,6 +363,35 @@ function addFreezePane(xml, freezePane) {
     return `${xml.slice(0, insertBefore)}${sheetViews}${xml.slice(insertBefore)}`;
 }
 
+function addStatusFormatting(xml, ranges) {
+    if (!ranges?.length) return xml;
+    if (/<conditionalFormatting\b/.test(xml)) {
+        throw new Error("無法格式化活頁簿：工作表已包含條件格式。");
+    }
+    const formatting = ranges.map((range, index) => {
+        if (!/^[A-Z]+\d+:[A-Z]+\d+$/.test(range)) {
+            throw new Error("無法格式化活頁簿：狀態欄範圍無效。");
+        }
+        const firstCell = range.split(":")[0];
+        const priority = index * 3 + 1;
+        return `<conditionalFormatting sqref="${range}">` +
+            `<cfRule type="expression" dxfId="0" priority="${priority}"><formula>OR(${firstCell}="PASS",${firstCell}="已完成")</formula></cfRule>` +
+            `<cfRule type="expression" dxfId="1" priority="${priority + 1}"><formula>${firstCell}="FAIL"</formula></cfRule>` +
+            `<cfRule type="expression" dxfId="2" priority="${priority + 2}"><formula>OR(LEFT(${firstCell},7)="WARNING",${firstCell}="尚未完成")</formula></cfRule>` +
+            `</conditionalFormatting>`;
+    }).join("");
+    const insertBefore = xml.search(/<(?:dataValidations|hyperlinks|printOptions|pageMargins|pageSetup|headerFooter|rowBreaks|colBreaks|customProperties|cellWatches|ignoredErrors|smartTags|drawing|legacyDrawing|legacyDrawingHF|picture|oleObjects|controls|webPublishItems|tableParts|extLst)\b|<\/worksheet>/);
+    if (insertBefore < 0) throw new Error("無法格式化活頁簿：找不到條件格式位置。");
+    return `${xml.slice(0, insertBefore)}${formatting}${xml.slice(insertBefore)}`;
+}
+
+function addCalculationSettings(xml) {
+    if (/<calcPr\b/.test(xml)) throw new Error("無法格式化活頁簿：已有重算設定。");
+    const insertBefore = xml.search(/<(?:oleSize|customWorkbookViews|pivotCaches|smartTagPr|smartTagTypes|webPublishing|fileRecoveryPr|webPublishObjects|extLst)\b|<\/workbook>/);
+    if (insertBefore < 0) throw new Error("無法格式化活頁簿：找不到重算設定位置。");
+    return `${xml.slice(0, insertBefore)}<calcPr calcMode="auto" fullCalcOnLoad="1" forceFullCalc="1"/>${xml.slice(insertBefore)}`;
+}
+
 export async function writeStyledWorkbook(XLSX, workbook, stylePlan) {
     if (!XLSX?.write || !stylePlan?.sheets?.length) throw new Error("Excel 格式化元件尚未載入。");
     if (typeof CompressionStream === "undefined" || typeof DecompressionStream === "undefined") {
@@ -368,6 +401,10 @@ export async function writeStyledWorkbook(XLSX, workbook, stylePlan) {
     const bytes = output instanceof Uint8Array ? output : new Uint8Array(output);
     const { entries } = readZipEntries(bytes);
     const replacements = new Map([["xl/styles.xml", STYLES_XML]]);
+    const workbookEntry = entries.find((item) => item.name === "xl/workbook.xml");
+    if (!workbookEntry) throw new Error("無法格式化活頁簿：找不到活頁簿設定。");
+    const workbookXml = utf8Decoder.decode(await readZipEntry(bytes, workbookEntry));
+    replacements.set("xl/workbook.xml", addCalculationSettings(workbookXml));
     for (let index = 0; index < stylePlan.sheets.length; index += 1) {
         const entryName = `xl/worksheets/sheet${index + 1}.xml`;
         const entry = entries.find((item) => item.name === entryName);
@@ -375,6 +412,7 @@ export async function writeStyledWorkbook(XLSX, workbook, stylePlan) {
         let xml = utf8Decoder.decode(await readZipEntry(bytes, entry));
         xml = styleWorksheetXml(xml, stylePlan.sheets[index]);
         xml = addFreezePane(xml, stylePlan.sheets[index].freezePane);
+        xml = addStatusFormatting(xml, stylePlan.sheets[index].statusRanges);
         replacements.set(entryName, xml);
     }
     return replaceZipEntries(bytes, replacements);

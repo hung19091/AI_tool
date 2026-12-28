@@ -1,4 +1,4 @@
-import { FIELD_DEFINITIONS, detectHeaderRow, detectColumnMapping, normalizeCode, parseDate, withReactivationHint } from "./core.js";
+import { FIELD_DEFINITIONS, detectHeaderRow, detectColumnMapping, hasExplicitMappingConflict, normalizeCode, parseDate, withReactivationHint } from "./core.js";
 import { writeStyledWorkbook } from "./xlsx-style.js";
 
 export { writeStyledWorkbook };
@@ -229,7 +229,7 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
         "說明", "新單位備註", "舊單位備註",
         "未分類來源", "舊單位來源", "新單位來源",
         "舊來源識別", "新來源識別", "未分類來源識別",
-        "多個舊單位指向同一新單位(公式)", "一個舊單位指向多個新單位(公式)", "人工確認(公式)", "資料衝突(公式)"
+        "多個舊單位指向同一新單位(公式)", "一個舊單位指向多個新單位(公式)", "人工確認", "資料衝突", "明確配對衝突"
     ];
     const sortedRows = rows
         .map((row, index) => ({ row, index }))
@@ -268,7 +268,8 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
             "",
             "",
             row.confirmed ? "是" : "否",
-            row.conflict ? "是" : "否"
+            row.conflict || hasExplicitMappingConflict(row) ? "是" : "否",
+            hasExplicitMappingConflict(row) ? "是" : "否"
         ];
         XLSX.utils.sheet_add_aoa(mappingSheet, [dataRow.map(safeText)], { origin: -1 });
     }
@@ -290,7 +291,7 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
         1: { styleId: 1, height: 28, columnCount: 12 }
     };
     const mappingRowStyle = (row, index) => {
-        if (row.conflict || row.judgment === "資料衝突" || (row.oldRecord && !row.newRecord && !row.unclassifiedRecord)) return 2;
+        if (row.conflict || hasExplicitMappingConflict(row) || row.judgment === "資料衝突" || (row.oldRecord && !row.newRecord && !row.unclassifiedRecord)) return 2;
         if (row.smartFlowUnchanged) return 7;
         if (row.unclassifiedRecord || row.judgment === "疑似對應" || row.judgment === "名稱相同候選" ||
             row.judgment === "人工待確認" || (row.oldRecord && row.newRecord && !row.confirmed)) return 5;
@@ -302,15 +303,14 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
     });
 
     const testHeaderRow = 13;
-    const testHeaders = ["來源工作表", "來源列號", "原始單位代號", "單位名稱", "正規化代號", "對照表是否包含", "是否重複", "是否已處理", "測試結果", "來源識別", "新舊分類", "資料衝突"];
+    const testHeaders = ["來源工作表", "來源列號", "原始單位代號", "單位名稱", "正規化代號", "對照表是否包含", "是否重複", "是否已處理", "測試結果", "來源識別", "新舊分類", "資料衝突", "來源解析警告", "明確指定衝突"];
     const testSheet = XLSX.utils.aoa_to_sheet([
         ["組織單位異動－Excel 測試"],
         ["異動年度", year],
-        ["公式不會執行上傳檔案中的公式；本工作表公式僅檢查匯出結果。"],
+        ["檢查通過不代表配對均已核實；來源公式不會執行。"],
         [],
-        ["完整性檢查", "結果", "說明"],
-        ...checks.map(() => ["", "", ""]),
-        [],
+        ["測試報告", "結果", "說明"],
+        ...Array.from({ length: 7 }, () => ["", "", ""]),
         testHeaders
     ]);
     const rowsByRecordId = new Map(records.map((record) => [record.id, []]));
@@ -319,23 +319,9 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
             rowsByRecordId.get(record.id)?.push(row);
         }
     }
-    const codeCounts = new Map();
-    for (const record of records) {
-        if (record.normalizedCode) codeCounts.set(record.normalizedCode, (codeCounts.get(record.normalizedCode) ?? 0) + 1);
-    }
-    const testRowResults = records.map((record) => {
-        const relatedRows = rowsByRecordId.get(record.id) ?? [];
-        const duplicate = Boolean(record.normalizedCode && codeCounts.get(record.normalizedCode) > 1);
-        const included = relatedRows.length > 0;
-        const processed = record.role === "old" || record.role === "new";
-        const conflict = relatedRows.some((row) => row.conflict) || record.parseWarnings?.length > 0;
-        if (!record.normalizedCode || !record.unitName || !included) return "FAIL";
-        if (duplicate || !processed || conflict) return "WARNING";
-        return "PASS";
-    });
     const testRows = records.map((record) => {
         const role = record.role ?? "";
-        const conflict = (rowsByRecordId.get(record.id) ?? []).some((row) => row.conflict) || record.parseWarnings?.length > 0;
+        const conflict = (rowsByRecordId.get(record.id) ?? []).some((row) => row.conflict || hasExplicitMappingConflict(row)) || record.parseWarnings?.length > 0;
         return [
             record.sourceSheet,
             record.sourceRow,
@@ -348,7 +334,9 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
             "",
             safeText(sourceKey(record)),
             safeText(role),
-            conflict ? "是" : "否"
+            conflict ? "是" : "否",
+            record.parseWarnings?.length ? "是" : "否",
+            record.explicitMappingConflict ? "是" : "否"
         ];
     });
     if (testRows.length) XLSX.utils.sheet_add_aoa(testSheet, testRows, { origin: `A${testHeaderRow + 1}` });
@@ -359,15 +347,17 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
         testSheet[`F${row}`] = formulaCell(`IF(COUNTIF('單位舊新對照'!$M:$O,J${row})>0,"是","否")`);
         testSheet[`G${row}`] = formulaCell(`IF(E${row}="","否",IF(COUNTIF($E$${firstTestDataRow}:$E$${lastTestDataRow},E${row})>1,"是","否"))`);
         testSheet[`H${row}`] = formulaCell(`IF(OR(K${row}="old",K${row}="new"),"是","否")`);
-        testSheet[`I${row}`] = formulaCell(`IF(OR(E${row}="",D${row}=""),"FAIL",IF(F${row}="否","FAIL",IF(OR(G${row}="是",H${row}="否",L${row}="是"),"WARNING","PASS")))`);
+        testSheet[`I${row}`] = formulaCell(`IF(OR(E${row}="",D${row}="",F${row}="否",M${row}="是"),"FAIL",IF(OR(G${row}="是",H${row}="否",L${row}="是"),"WARNING","PASS"))`);
     }
+    const mappingRange = (column) => `'單位舊新對照'!$${column}$2:$${column}$${mappingLast}`;
+    const pendingCount = `SUMPRODUCT(--((${mappingRange("M")}<>"")+(${mappingRange("N")}<>"")+(${mappingRange("O")}<>"")>0),--((${mappingRange("R")}="否")+(${mappingRange("S")}="是")>0))`;
+    const classifiedCount = `COUNTIF(H${firstTestDataRow}:H${lastTestDataRow},"是")`;
     const summaryRows = [
-        ["來源代號涵蓋", `IF(COUNTIF(I${firstTestDataRow}:I${lastTestDataRow},"FAIL")=0,"PASS","FAIL")`, "逐筆確認必要代號、名稱及來源資料出現在整理結果。"],
-        ["重複代號", `IF(COUNTIF(G${firstTestDataRow}:G${lastTestDataRow},"是")=0,"PASS","FAIL")`, "任何重複代號均標示 FAIL，不自動消解。"],
-        ["未處理來源資料", `IF(COUNTIF(H${firstTestDataRow}:H${lastTestDataRow},"否")=0,"PASS","FAIL")`, "有待分類資料時標示 FAIL；代號、名稱缺漏或來源未涵蓋由「來源代號涵蓋」檢查。"],
-        ["多個舊單位指向同一新單位", `IF(SUM('單位舊新對照'!$P$2:$P$${mappingLast})=0,"PASS","WARNING")`, "存在時需人工確認，不假設一對一。"],
-        ["一個舊單位指向多個新單位", `IF(SUM('單位舊新對照'!$Q$2:$Q$${mappingLast})=0,"PASS","WARNING")`, "存在時需人工確認，不假設一對一。"],
-        ["尚未確認的衝突", `IF(OR(COUNTIF('單位舊新對照'!$R$2:$R$${mappingLast},"否")>0,COUNTIF('單位舊新對照'!$S$2:$S$${mappingLast},"是")>0),"WARNING","PASS")`, "有未確認配對、無對應結果或資料衝突時標示 WARNING。"]
+        ["資料完整性", `IF(COUNTIF(I${firstTestDataRow}:I${lastTestDataRow},"FAIL")=0,"PASS","FAIL")`, "檢查已選來源列是否涵蓋、代號與名稱是否完整，以及是否有解析警告。"],
+        ["代號唯一性", `IF(COUNTIF(G${firstTestDataRow}:G${lastTestDataRow},"是")=0,"PASS","FAIL")`, "檢查來源正規化代號是否重複；空白代號由資料完整性檢查。"],
+        ["明確配對衝突", `IF(OR(COUNTIF(N${firstTestDataRow}:N${lastTestDataRow},"是")>0,COUNTIF(${mappingRange("T")},"是")>0),"FAIL","PASS")`, "檢查匯出時偵測到的指定目標缺漏、歧義、配對不符與備註矛盾；不保證所有配對正確。"],
+        ["人工待確認", `IF(${pendingCount}=0,"PASS","WARNING，"&${pendingCount}&" 筆")`, "計算待確認或有衝突的對照表列；同一列有多個問題只計一次。"],
+        ["業務分類完成度", `IF(AND(${records.length}>0,${classifiedCount}=${records.length}),"已完成","尚未完成")`, "暫列新舊側不算已分類。"]
     ];
     for (let index = 0; index < summaryRows.length; index += 1) {
         const row = 6 + index;
@@ -376,7 +366,9 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
         testSheet[`B${row}`] = formulaCell(formula);
         testSheet[`C${row}`] = textCell(detail);
     }
-    const testWidths = [14, 18, 49, 20, 20, 20, 24, 20, 28];
+    testSheet.C9 = formulaCell(`"計算待確認或有衝突的對照表列，同列只計一次。"&IF(OR(SUM(${mappingRange("P")})>0,SUM(${mappingRange("Q")})>0)," 有一對多或多對一關係，請人工確認。","")`);
+    testSheet.C10 = formulaCell(`"已分類 "&${classifiedCount}&" / ${records.length} 筆來源列；暫列新舊側不算已分類。"`);
+    const testWidths = [22, 24, 70, 20, 20, 20, 24, 20, 28];
     testSheet["!cols"] = testHeaders.map((header, index) => ({
         wch: testWidths[index] ?? 14,
         hidden: index >= 9
@@ -384,8 +376,8 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
     testSheet["!autofilter"] = { ref: `A${testHeaderRow}:I${lastTestDataRow}` };
     testSheet["!freeze"] = { xSplit: 3, ySplit: testHeaderRow };
     testSheet["!merges"] = [
-        XLSX.utils.decode_range("A1:L1"),
-        XLSX.utils.decode_range("A3:L3")
+        XLSX.utils.decode_range("A1:M1"),
+        XLSX.utils.decode_range("A3:M3")
     ];
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, mappingSheet, "單位舊新對照");
@@ -398,19 +390,18 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
         3: { styleId: 8, height: 22 },
         4: { styleId: 8, height: 12 },
         5: { styleId: 1, height: 26, columnCount: 3 },
+        11: { styleId: 8, height: 12 },
         12: { styleId: 8, height: 12 },
         [testHeaderRow]: { styleId: 1, height: 28 }
     };
-    checks.forEach((check, index) => {
-        const resultStyle = check.status === "FAIL" ? 2 : check.status === "WARNING" ? 5 : 7;
-        testStyleRows[index + 6] = { styleId: 8, height: 30, columnCount: 3, cells: { 2: resultStyle } };
+    summaryRows.forEach((_, index) => {
+        testStyleRows[index + 6] = { styleId: 8, height: 30, columnCount: 3 };
     });
-    testRowResults.forEach((result, index) => {
-        const resultStyle = result === "FAIL" ? 2 : result === "WARNING" ? 5 : 7;
+    records.forEach((_, index) => {
         testStyleRows[testHeaderRow + index + 1] = {
             styleId: index % 2 === 0 ? 3 : 4,
             height: 35,
-            cells: { 9: resultStyle }
+            cells: { 9: 8 }
         };
     });
     return {
@@ -418,7 +409,12 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
         stylePlan: {
             sheets: [
                 { columnCount: 12, rows: mappingStyleRows, freezePane: { xSplit: 2, ySplit: 1 } },
-                { columnCount: 12, rows: testStyleRows, freezePane: { xSplit: 3, ySplit: testHeaderRow } }
+                {
+                    columnCount: 14,
+                    rows: testStyleRows,
+                    freezePane: { xSplit: 3, ySplit: testHeaderRow },
+                    statusRanges: [`B6:B10`, `I${firstTestDataRow}:I${lastTestDataRow}`]
+                }
             ]
         }
     };

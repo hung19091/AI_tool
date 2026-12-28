@@ -284,8 +284,13 @@ export function analyzeRecords(records, year, roleOverrides = {}) {
     const usedOld = new Set();
     const usedNew = new Set();
     const conflictReasons = new Map();
+    const explicitConflictIds = new Set();
     const markConflict = (record, reason) => {
         conflictReasons.set(record.id, [...(conflictReasons.get(record.id) ?? []), reason]);
+    };
+    const markExplicitConflict = (record, reason) => {
+        explicitConflictIds.add(record.id);
+        markConflict(record, reason);
     };
     const edges = [];
 
@@ -294,10 +299,10 @@ export function analyzeRecords(records, year, roleOverrides = {}) {
         for (const code of codes) {
             const targets = eligibleNew.filter((record) => record.normalizedCode === code);
             if (targets.length === 0) {
-                markConflict(oldRecord, `備註指定新代號 ${code}，但有效新單位中找不到此代號。`);
+                markExplicitConflict(oldRecord, `備註指定新代號 ${code}，但有效新單位中找不到此代號。`);
             } else if (targets.length !== 1 || codeGroups.get(code)?.length !== 1 || codeGroups.get(oldRecord.normalizedCode)?.length !== 1) {
-                markConflict(oldRecord, `備註指定代號 ${code}，但來源或目標代號不唯一。`);
-                targets.forEach((record) => markConflict(record, `收到不唯一的明確對應代號 ${code}。`));
+                markExplicitConflict(oldRecord, `備註指定代號 ${code}，但來源或目標代號不唯一。`);
+                targets.forEach((record) => markExplicitConflict(record, `收到不唯一的明確對應代號 ${code}。`));
             } else {
                 edges.push({ oldRecord, newRecord: targets[0], type: "explicit", reason: `舊單位備註明確指定新代號 ${code}。` });
             }
@@ -307,16 +312,16 @@ export function analyzeRecords(records, year, roleOverrides = {}) {
             const normalizedName = normalizeName(targetName);
             const targets = eligibleNew.filter((record) => normalizeName(record.unitName) === normalizedName);
             if (targets.length > 1) {
-                markConflict(oldRecord, `備註指定新單位名稱「${targetName}」，但有效新單位中有多筆同名單位。`);
-                targets.forEach((record) => markConflict(record, `收到不唯一的明確對應名稱「${targetName}」。`));
+                markExplicitConflict(oldRecord, `備註指定新單位名稱「${targetName}」，但有效新單位中有多筆同名單位。`);
+                targets.forEach((record) => markExplicitConflict(record, `收到不唯一的明確對應名稱「${targetName}」。`));
                 for (const edge of edges.filter((item) => item.oldRecord.id === oldRecord.id)) edge.conflict = true;
                 continue;
             }
             if (targets.length === 0) continue;
             if (codeGroups.get(oldRecord.normalizedCode)?.length !== 1 ||
                 codeGroups.get(targets[0].normalizedCode)?.length !== 1) {
-                markConflict(oldRecord, `備註指定新單位名稱「${targetName}」，但來源或目標代號不唯一。`);
-                markConflict(targets[0], `收到來源代號不唯一的明確對應名稱「${targetName}」。`);
+                markExplicitConflict(oldRecord, `備註指定新單位名稱「${targetName}」，但來源或目標代號不唯一。`);
+                markExplicitConflict(targets[0], `收到來源代號不唯一的明確對應名稱「${targetName}」。`);
                 for (const edge of edges.filter((item) => item.oldRecord.id === oldRecord.id)) edge.conflict = true;
                 continue;
             }
@@ -335,11 +340,11 @@ export function analyzeRecords(records, year, roleOverrides = {}) {
             }
         }
         if (codes.length > 1) {
-            markConflict(oldRecord, "備註中有多個明確指定的新代號。");
+            markExplicitConflict(oldRecord, "備註中有多個明確指定的新代號。");
             for (const edge of edges.filter((item) => item.oldRecord.id === oldRecord.id)) edge.conflict = true;
         }
         if (targetNames.length > 1) {
-            markConflict(oldRecord, "備註中有多個明確指定的新單位名稱。");
+            markExplicitConflict(oldRecord, "備註中有多個明確指定的新單位名稱。");
             for (const edge of edges.filter((item) => item.oldRecord.id === oldRecord.id)) edge.conflict = true;
         }
     }
@@ -354,8 +359,8 @@ export function analyzeRecords(records, year, roleOverrides = {}) {
     for (const edge of explicitEdges) {
         if ((explicitOldCounts.get(edge.oldRecord.id) ?? 0) > 1 || (explicitNewCounts.get(edge.newRecord.id) ?? 0) > 1) {
             edge.conflict = true;
-            markConflict(edge.oldRecord, "明確對應存在一對多或多對一衝突。");
-            markConflict(edge.newRecord, "明確對應存在一對多或多對一衝突。");
+            markExplicitConflict(edge.oldRecord, "明確對應存在一對多或多對一衝突。");
+            markExplicitConflict(edge.newRecord, "明確對應存在一對多或多對一衝突。");
         }
     }
 
@@ -541,6 +546,12 @@ export function analyzeRecords(records, year, roleOverrides = {}) {
             row.reason += " 新舊備註互相矛盾。";
         }
     }
+    for (const record of effectiveRecords) {
+        record.explicitMappingConflict = explicitConflictIds.has(record.id);
+        record.explicitMappingTargetIds = explicitEdges
+            .filter((edge) => edge.oldRecord.id === record.id && !edge.conflict)
+            .map((edge) => edge.newRecord.id);
+    }
 
     return {
         records: effectiveRecords,
@@ -566,11 +577,20 @@ export function recordHasConflict(record, records) {
 export function pairHasConflict(oldRecord, newRecord, records) {
     return recordHasConflict(oldRecord, records) ||
         recordHasConflict(newRecord, records) ||
-        notesContradict(oldRecord, newRecord);
+        hasExplicitMappingConflict({ oldRecord, newRecord });
 }
 
 function rowRecords(row) {
     return [row.oldRecord, row.newRecord, row.unclassifiedRecord].filter(Boolean);
+}
+
+export function hasExplicitMappingConflict(row) {
+    return rowRecords(row).some((record) => record.explicitMappingConflict) ||
+        Boolean(row.oldRecord && row.newRecord && (
+            notesContradict(row.oldRecord, row.newRecord) ||
+            (row.oldRecord.explicitMappingTargetIds?.length > 0 &&
+                !row.oldRecord.explicitMappingTargetIds.includes(row.newRecord.id))
+        ));
 }
 
 export function runIntegrityChecks(records, rows, year, roleOverrides = {}) {

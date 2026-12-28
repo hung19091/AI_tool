@@ -42,7 +42,9 @@ Rows that cannot be reliably classified remain unclassified and require manual r
 - A unique exact name is a candidate; similar names are suggestions only. Duplicate names are not merged.
 - The result retains source file, sheet, row, and original code. Corrections change only the in-memory comparison session.
 
-The **Excel測試** worksheet contains per-source-row checks and spreadsheet formulas for coverage, duplicate codes, classification, one-to-many / many-to-one relationships, and unresolved confirmations. The exported workbook follows the supplied AI整理 example's dark-blue headers, wrapped cells, category fills, column widths, filters, and frozen panes. Excel recalculates the check formulas when opened. A 100% source-code coverage result is not proof that a pairing is correct.
+The **Excel測試** worksheet summarizes five checks: data completeness, code uniqueness, explicit matching conflicts, items awaiting human review, and classification progress. Completeness covers selected, parsed source rows and flags missing output rows, missing codes or names, and parsing warnings. The review count is per comparison row, counted once even when it has multiple issues; classification progress is per source row and excludes provisional placements. One-to-many and many-to-one relationships are flagged for review, not automatically treated as errors.
+
+The report retains per-source-row detail and spreadsheet formulas. Explicit conflict markers reflect the analysis at export time: editing remarks directly in Excel does not rerun the matching logic. Reanalyze in the tool to update them. Conditional formatting follows the recalculated formula results in Excel. A PASS or 100% coverage does not prove that pairings are correct. The exported workbook follows the supplied AI整理 example's dark-blue headers, wrapped cells, category fills, column widths, filters, and frozen panes.
 
 ## Tests and local regression workbook
 
