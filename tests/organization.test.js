@@ -1,0 +1,360 @@
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import XLSX from "xlsx";
+import {
+    analyzeRecords,
+    createEffectiveRecords,
+    detectColumnMapping,
+    parseDate,
+    runIntegrityChecks,
+    summarize
+} from "../tools/organization/core.js";
+import { exportWorkbook, inspectWorkbook, readHeaderRow, readSheetRecords, writeStyledWorkbook } from "../tools/organization/excel.js";
+
+function record(id, code, name, side, extra = {}) {
+    return {
+        id,
+        sourceFile: "synthetic.xlsx",
+        sourceSheet: "Changes",
+        sourceRow: Number(id.replace(/\D/g, "")) + 1,
+        originalCode: code,
+        correctedCode: code,
+        normalizedCode: code.toUpperCase(),
+        unitName: name,
+        changeDate: side === "old" || side === "new" ? "2027-01-01" : "",
+        effectiveDate: side === "new" ? "2027-01-01" : "2024-01-01",
+        endDate: side === "old" ? "2026-12-31" : "",
+        parentCode: "",
+        remark: "",
+        parseWarnings: [],
+        ...extra
+    };
+}
+
+function makeFile(data, name = "synthetic.xlsx") {
+    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    return new File([bytes], name, {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    });
+}
+
+function expectZipEntriesToBeFullyIndexed(bytes) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let endOffset = -1;
+    for (let offset = bytes.length - 22; offset >= Math.max(0, bytes.length - 22 - 0xffff); offset -= 1) {
+        if (view.getUint32(offset, true) === 0x06054b50) {
+            endOffset = offset;
+            break;
+        }
+    }
+    expect(endOffset).toBeGreaterThanOrEqual(0);
+    const entryCount = view.getUint16(endOffset + 10, true);
+    const centralSize = view.getUint32(endOffset + 12, true);
+    const centralOffset = view.getUint32(endOffset + 16, true);
+    const centralOffsets = new Set();
+    let offset = centralOffset;
+    for (let index = 0; index < entryCount; index += 1) {
+        expect(view.getUint32(offset, true)).toBe(0x02014b50);
+        centralOffsets.add(view.getUint32(offset + 42, true));
+        offset += 46 + view.getUint16(offset + 28, true) +
+            view.getUint16(offset + 30, true) + view.getUint16(offset + 32, true);
+    }
+    expect(offset).toBe(centralOffset + centralSize);
+    expect(centralOffsets.size).toBe(entryCount);
+
+    const localOffsets = new Set();
+    offset = 0;
+    while (offset < centralOffset) {
+        expect(view.getUint32(offset, true)).toBe(0x04034b50);
+        expect(view.getUint16(offset + 6, true) & 0x0008).toBe(0);
+        localOffsets.add(offset);
+        offset += 30 + view.getUint16(offset + 26, true) +
+            view.getUint16(offset + 28, true) + view.getUint32(offset + 18, true);
+    }
+    expect(offset).toBe(centralOffset);
+    expect(localOffsets.size).toBe(entryCount);
+    expect(localOffsets).toEqual(centralOffsets);
+}
+
+describe("組織單位異動比對核心", () => {
+    it("前六碼相同時標示 SmartFlow 免換碼，並保留名稱差異待確認", () => {
+        const analysis = analyzeRecords([
+            record("r1", "260201", "舊單位", "old"),
+            record("r2", "260201A", "新單位", "new")
+        ], 2027);
+
+        expect(analysis.rows).toHaveLength(1);
+        expect(analysis.rows[0].judgment).toBe("SmartFlow免換碼");
+        expect(analysis.rows[0].smartFlowUnchanged).toBe(true);
+        expect(analysis.rows[0].confirmed).toBe(false);
+    });
+
+    it("唯一且存在的備註指定代號建立明確對應", () => {
+        const analysis = analyzeRecords([
+            record("r1", "610340", "舊單位", "old", { remark: "裁撤，改隸更為680402" }),
+            record("r2", "680402", "新單位", "new")
+        ], 2027);
+
+        expect(analysis.rows).toHaveLength(1);
+        expect(analysis.rows[0].judgment).toBe("明確對應");
+        expect(analysis.rows[0].confirmed).toBe(true);
+    });
+
+    it("舊單位備註唯一指定有效新單位名稱時建立明確對應", () => {
+        const analysis = analyzeRecords([
+            record("r1", "610340", "舊單位", "old", { remark: "裁撤，改隸更為 資訊治理部數據工程科" }),
+            record("r2", "680402", "資訊治理部數據工程科", "new")
+        ], 2027);
+
+        expect(analysis.rows).toHaveLength(1);
+        expect(analysis.rows[0].judgment).toBe("明確對應");
+        expect(analysis.rows[0].confirmed).toBe(true);
+        expect(analysis.rows[0].reason).toContain("明確指定新單位名稱");
+    });
+
+    it("備註名稱對應多筆新單位時不得自動配對", () => {
+        const analysis = analyzeRecords([
+            record("r1", "610340", "舊單位", "old", { remark: "裁撤，改隸更為資訊治理部數據工程科" }),
+            record("r2", "680402", "資訊治理部數據工程科", "new"),
+            record("r3", "680403", "資訊治理部數據工程科", "new")
+        ], 2027);
+
+        expect(analysis.rows.some((row) => row.oldRecord && row.newRecord)).toBe(false);
+        expect(analysis.rows.every((row) => !row.confirmed)).toBe(true);
+        expect(analysis.rows.find((row) => row.oldRecord)?.reason).toContain("有多筆同名單位");
+    });
+
+    it("備註目標名稱只有近似而非完全相同時仍待人工確認", () => {
+        const analysis = analyzeRecords([
+            record("r1", "430104", "資訊應用一部數據工程科", "old", {
+                parentCode: "430000",
+                remark: "裁撤，改隸更為資訊與轉型治理部數據工程科"
+            }),
+            record("r2", "430401", "資訊轉型治理部數據工程科", "new", { parentCode: "430000" })
+        ], 2027);
+
+        expect(analysis.rows).toHaveLength(1);
+        expect(analysis.rows[0].judgment).toBe("疑似對應");
+        expect(analysis.rows[0].confirmed).toBe(false);
+        expect(analysis.rows[0].reason).toContain("備註指定名稱");
+    });
+
+    it("只有裁撤資訊的舊單位維持無對應，不建立推測配對", () => {
+        const analysis = analyzeRecords([
+            record("r1", "610320", "已裁撤單位", "old", { remark: "裁撤" })
+        ], 2027);
+
+        expect(analysis.rows[0].judgment).toBe("舊單位無對應");
+        expect(analysis.rows[0].newRecord).toBeNull();
+    });
+
+    it("重複代號不會被自動配對或標為已確認", () => {
+        const analysis = analyzeRecords([
+            record("r1", "430105", "單位甲", "new"),
+            record("r2", "430105", "單位乙", "new")
+        ], 2027);
+
+        expect(analysis.duplicateCodeGroups).toBe(1);
+        expect(analysis.rows.every((row) => row.judgment === "資料衝突" && !row.confirmed)).toBe(true);
+        expect(analysis.rows.every((row) => !row.oldRecord || !row.newRecord)).toBe(true);
+    });
+
+    it("人工修正重複代號後重新分析，仍保留每筆來源資料", () => {
+        const records = [
+            record("r1", "430105", "單位甲", "new"),
+            record("r2", "430105", "單位乙", "new")
+        ];
+        const corrected = createEffectiveRecords(records, { r2: "430205" });
+        const analysis = analyzeRecords(corrected, 2027);
+
+        expect(analysis.records).toHaveLength(2);
+        expect(analysis.duplicateCodeGroups).toBe(0);
+        expect(new Set(analysis.records.map((item) => item.normalizedCode))).toEqual(new Set(["430105", "430205"]));
+        expect(analysis.rows).toHaveLength(2);
+    });
+
+    it("來源資料從整理結果移除時完整性檢查 FAIL", () => {
+        const analysis = analyzeRecords([record("r1", "610320", "舊單位", "old")], 2027);
+        const checks = runIntegrityChecks(analysis.records, [], 2027);
+
+        expect(checks.find((check) => check.id === "coverage").status).toBe("FAIL");
+    });
+
+    it("欄位順序改變時仍依表頭名稱找到代號、名稱與日期", () => {
+        const mapping = detectColumnMapping(["備註", "啟用日", "單位名稱", "單位代碼", "裁撤日"]);
+
+        expect(mapping).toMatchObject({ code: 3, name: 2, effectiveDate: 1, endDate: 4, remark: 0 });
+    });
+
+    it("同名多筆單位不會被直接合併", () => {
+        const analysis = analyzeRecords([
+            record("r1", "610100", "金融通路部", "old"),
+            record("r2", "610200", "金融通路部", "old"),
+            record("r3", "680300", "金融通路部", "new")
+        ], 2027);
+
+        expect(analysis.rows.some((row) => row.oldRecord && row.newRecord)).toBe(false);
+        expect(analysis.rows.filter((row) => row.oldRecord).every((row) => row.conflict)).toBe(true);
+    });
+
+    it("相似名稱或相同上層欄位只提供待確認疑似配對", () => {
+        const analysis = analyzeRecords([
+            record("r1", "610300", "企業保險營業部", "old", { parentCode: "680000" }),
+            record("r2", "680400", "企業保險營業一部", "new", { parentCode: "680000" })
+        ], 2027);
+
+        expect(analysis.rows).toHaveLength(1);
+        expect(analysis.rows[0].judgment).toBe("疑似對應");
+        expect(analysis.rows[0].confirmed).toBe(false);
+        expect(analysis.rows[0].reason).toContain("上層單位欄位相同");
+    });
+
+    it("日期解析嚴格驗證，且有年度異動日期但不足以判定新舊時交由人工", () => {
+        expect(parseDate("2027/1/1")).toEqual({ value: "2027-01-01", invalid: false });
+        expect(parseDate("2027-02-30")).toEqual({ value: "", invalid: true });
+        const analysis = analyzeRecords([
+            record("r1", "610100", "既有單位", "review", {
+                effectiveDate: "2024-01-01",
+                endDate: "",
+                changeDate: "2027-03-01"
+            })
+        ], 2027);
+
+        expect(analysis.rows[0].judgment).toBe("待分類");
+        expect(runIntegrityChecks(analysis.records, analysis.rows, 2027).find((check) => check.id === "processed").status).toBe("FAIL");
+    });
+
+    it("多個舊單位指向同一新單位時只警告，不強制一對一", () => {
+        const analysis = analyzeRecords([
+            record("r1", "610101", "舊甲", "old", { remark: "改為680402" }),
+            record("r2", "610102", "舊乙", "old", { remark: "改為680402" }),
+            record("r3", "680402", "新單位", "new")
+        ], 2027);
+
+        const checks = runIntegrityChecks(analysis.records, analysis.rows, 2027);
+        expect(checks.find((check) => check.id === "many-to-one").status).toBe("WARNING");
+    });
+});
+
+describe("Excel 解析與匯出", () => {
+    it("依欄名讀取不同工作表與日期，展開合併代號，並略過公式", async () => {
+        const worksheet = XLSX.utils.aoa_to_sheet([
+            ["年度異動"],
+            ["啟用日", "單位名稱", "異動日期", "單位代碼", "裁撤日", "備註"],
+            ["2027/1/1", "新單位甲", "2027-01-01", "430105", "", ""],
+            [new Date("2027-01-01T00:00:00.000Z"), "新單位乙", "2027-01-01", "", "", ""]
+        ]);
+        worksheet["!merges"] = [XLSX.utils.decode_range("D3:D4")];
+        worksheet.F3 = { t: "n", f: "1+1", v: 2 };
+        worksheet.E4 = { t: "e", v: 0 };
+        worksheet["!ref"] = "A1:F4";
+        const workbook = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(workbook, worksheet, "年度異動清單");
+        const file = makeFile(XLSX.write(workbook, { type: "array", bookType: "xlsx" }));
+
+        const inspected = await inspectWorkbook(file, XLSX);
+        const profile = inspected.sheets[0];
+        const records = readSheetRecords(profile, profile.mapping, file.name, XLSX);
+
+        expect(profile.name).toBe("年度異動清單");
+        expect(profile.headerRowNumber).toBe(2);
+        expect(profile.mapping).toMatchObject({ code: 3, name: 1, effectiveDate: 0, changeDate: 2, endDate: 4 });
+        expect(records).toHaveLength(2);
+        expect(records[1].originalCode).toBe("430105");
+        expect(records[1].sourceRow).toBe(4);
+        expect(records[1].effectiveDate).toBe("2027-01-01");
+        expect(records[0].remark).toBe("");
+        expect(records[0].parseWarnings.some((warning) => warning.includes("公式未執行"))).toBe(true);
+        expect(records[1].endDate).toBe("");
+        expect(records[1].parseWarnings.some((warning) => warning.includes("Excel 錯誤值"))).toBe(true);
+    });
+
+    it("允許手動指定自動偵測範圍以外的表頭列", async () => {
+        const rows = Array.from({ length: 30 }, (_, index) => [`標題 ${index + 1}`]);
+        rows.push(["單位代碼", "單位名稱", "啟用日"]);
+        rows.push(["430105", "新單位", "2027/1/1"]);
+        const worksheet = XLSX.utils.aoa_to_sheet(rows);
+        const workbook = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(workbook, worksheet, "LongHeader");
+        const file = makeFile(XLSX.write(workbook, { type: "array", bookType: "xlsx" }));
+
+        const profile = (await inspectWorkbook(file, XLSX)).sheets[0];
+        const headers = readHeaderRow(profile, 31, XLSX);
+        profile.headerRowNumber = 31;
+        profile.headers = headers;
+        profile.mapping = detectColumnMapping(headers);
+        const records = readSheetRecords(profile, profile.mapping, file.name, XLSX);
+
+        expect(records).toHaveLength(1);
+        expect(records[0].sourceRow).toBe(32);
+        expect(records[0].originalCode).toBe("430105");
+    });
+
+    it("匯出恆為兩個美化工作表、包含檢查公式且不把文字當成公式", async () => {
+        const source = record("r1", "610320", "舊單位", "old", { remark: "=HYPERLINK(\"https://example.invalid\")" });
+        const analysis = analyzeRecords([source], 2027);
+        const checks = runIntegrityChecks(analysis.records, analysis.rows, 2027);
+        const { workbook, stylePlan } = exportWorkbook(XLSX, analysis.records, analysis.rows, checks, 2027);
+        const mapping = workbook.Sheets["單位舊新對照"];
+        const testing = workbook.Sheets["Excel測試"];
+
+        expect(workbook.SheetNames).toEqual(["單位舊新對照", "Excel測試"]);
+        expect(mapping.I2.v).toBe("'=HYPERLINK(\"https://example.invalid\")");
+        expect(mapping.I2.f).toBeUndefined();
+        expect(testing.F14.f).toContain("COUNTIF");
+        expect(testing.A5.v).toBe("完整性檢查");
+        expect(testing.A6.v).toBe("來源代號涵蓋");
+        expect(summarize(analysis.records, analysis.rows, checks).sourceRows).toBe(1);
+        const outputBytes = await writeStyledWorkbook(XLSX, workbook, stylePlan);
+        expectZipEntriesToBeFullyIndexed(outputBytes);
+        const output = XLSX.read(outputBytes, {
+            type: "array",
+            cellFormula: true,
+            cellStyles: true
+        });
+        expect(output.SheetNames).toEqual(["單位舊新對照", "Excel測試"]);
+        expect(output.Sheets["Excel測試"].F14.f).toContain("COUNTIF");
+        expect(output.Sheets["單位舊新對照"].A1.s.fgColor.rgb).toBe("17365D");
+        expect(output.Sheets["單位舊新對照"].I2.s.fgColor.rgb).toBe("FBE8E8");
+        expect(stylePlan.sheets[0].freezePane).toEqual({ xSplit: 2, ySplit: 1 });
+        expect(output.Sheets["單位舊新對照"]["!cols"][1].wch).toBe(43);
+    });
+
+    it("套用範例配色：舊單位紅色、新單位藍色、SmartFlow列綠色且置底", async () => {
+        const records = [
+            record("r1", "610320", "獨立舊部門", "old"),
+            record("r2", "680901", "獨立新部門", "new"),
+            record("r3", "260201", "舊服務中心", "old"),
+            record("r4", "260201A", "新服務中心", "new"),
+            record("r5", "610900", "待分類單位", "review")
+        ];
+        const analysis = analyzeRecords(records, 2027);
+        const checks = runIntegrityChecks(analysis.records, analysis.rows, 2027);
+        const result = exportWorkbook(XLSX, analysis.records, analysis.rows, checks, 2027);
+        const bytes = await writeStyledWorkbook(XLSX, result.workbook, result.stylePlan);
+        const output = XLSX.read(bytes, { type: "array", cellStyles: true });
+        const sheet = output.Sheets["單位舊新對照"];
+
+        expect(sheet.A2.s.fgColor.rgb).toBe("FBE8E8");
+        expect(sheet.A3.s.fgColor.rgb).toBe("E6F3FF");
+        expect(sheet.A4.s.fgColor.rgb).toBe("FFF0CC");
+        expect(sheet.A5.s.fgColor.rgb).toBe("E1F2E6");
+    });
+});
+
+const samplePath = fileURLToPath(new URL("../temp/2027-單位異動.xlsx", import.meta.url));
+it.skipIf(!existsSync(samplePath))("本機真實 Excel 回歸：欄位、來源列及重複代號可被辨識", async () => {
+    const bytes = readFileSync(samplePath);
+    const file = makeFile(bytes, "2027-單位異動.xlsx");
+    const inspected = await inspectWorkbook(file, XLSX);
+    const profile = inspected.sheets[0];
+    const records = readSheetRecords(profile, profile.mapping, file.name, XLSX);
+    const analysis = analyzeRecords(records, 2027);
+
+    expect(profile.headerRowNumber).toBe(1);
+    expect(profile.mapping).toMatchObject({ code: 0, name: 1, changeDate: 4, effectiveDate: 5, endDate: 6, remark: 15 });
+    expect(records).toHaveLength(94);
+    expect(records.every((item) => item.sourceSheet === "Sheet1" && item.sourceRow > 1)).toBe(true);
+    expect(analysis.duplicateCodeGroups).toBeGreaterThan(0);
+});

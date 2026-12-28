@@ -18,5 +18,9 @@
     {
         "name":"TFS Compare",
         "url":"tools/compare.html"
+    },
+    {
+        "name":"組織單位異動比對",
+        "url":"tools/organization/index.html"
     }
 ]

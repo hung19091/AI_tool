@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <title>組織單位異動比對工具</title>
+    <link rel="stylesheet" href="./styles.css">
+    <script src="../vendor/xlsx.full.min.js"></script>
+    <script type="module" src="./app.js"></script>
+</head>
+<body>
+    <main class="page-shell">
+        <header class="page-header">
+            <a class="back-link" href="../../index.html" target="_top">‹ 工具首頁</a>
+            <div class="header-copy">
+                <p class="eyebrow">LOCAL WORKBOOK REVIEW</p>
+                <h1>組織單位異動比對</h1>
+                <p class="intro">Excel 只在此瀏覽器本機解析。配對採保守原則，所有來源列都保留可追溯資訊。</p>
+            </div>
+            <span class="privacy-badge">僅本機處理</span>
+        </header>
+
+        <section class="panel upload-panel" aria-labelledby="uploadTitle">
+            <div class="section-heading">
+                <div>
+                    <p class="step-label">STEP 01</p>
+                    <h2 id="uploadTitle">上傳異動活頁簿</h2>
+                </div>
+                <span class="muted">僅接受 .xlsx，檔案上限 15 MB</span>
+            </div>
+            <label id="dropZone" class="drop-zone" for="fileInput">
+                <input id="fileInput" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+                <span class="upload-icon" aria-hidden="true">↑</span>
+                <span class="drop-title">拖曳 Excel 至此，或點選選擇檔案</span>
+                <span class="drop-hint">不執行活頁簿公式或巨集；原始檔案不會被修改</span>
+            </label>
+            <div class="upload-controls">
+                <label class="year-field" for="changeYear">
+                    <span>異動年度</span>
+                    <input id="changeYear" type="number" min="1900" max="9999" value="2027" inputmode="numeric">
+                </label>
+                <div id="fileInfo" class="file-info" hidden></div>
+            </div>
+            <div id="statusMessage" class="status-message" role="status" aria-live="polite"></div>
+        </section>
+
+        <section id="mappingPanel" class="panel" aria-labelledby="mappingTitle" hidden>
+            <div class="section-heading">
+                <div>
+                    <p class="step-label">STEP 02</p>
+                    <h2 id="mappingTitle">確認工作表與欄位</h2>
+                </div>
+                <span class="muted">自動辨識結果不確定時，請手動指定；不同工作表可使用不同欄位順序。</span>
+            </div>
+            <div id="sheetProfiles" class="sheet-profiles"></div>
+            <div class="action-row">
+                <button id="analyzeButton" class="button button-primary" type="button">開始分析並下載 Excel 初稿</button>
+                <span class="muted">未勾選的工作表不會納入本次分析。</span>
+            </div>
+        </section>
+
+        <section id="resultsPanel" hidden>
+            <div class="section-heading results-heading">
+                <div>
+                    <p class="step-label">STEP 03</p>
+                    <h2>分析結果與人工確認</h2>
+                </div>
+                <div class="action-row">
+                    <button id="addRowButton" class="button button-secondary" type="button">＋ 新增配對列</button>
+                    <button id="exportButton" class="button button-primary" type="button">下載整理結果 .xlsx</button>
+                </div>
+            </div>
+
+            <div id="summaryCards" class="summary-grid" aria-live="polite"></div>
+            <section class="panel checks-panel" aria-labelledby="checksTitle">
+                <div class="section-heading compact-heading">
+                    <div>
+                        <h3 id="checksTitle">完整性檢查</h3>
+                        <p class="muted">代號涵蓋率不代表配對正確；每個候選或衝突仍須人工檢視。</p>
+                    </div>
+                    <span id="overallStatus" class="status-pill">待分析</span>
+                </div>
+                <div id="checkList" class="check-list"></div>
+            </section>
+
+            <section class="panel data-panel" aria-labelledby="sourceTitle">
+                <div class="section-heading compact-heading">
+                    <div>
+                        <h3 id="sourceTitle">來源資料與本次修正</h3>
+                        <p class="muted">來源代號欄可在本次工作中修正；原始代號及上傳檔案保持不變。</p>
+                    </div>
+                    <span id="sourceCount" class="muted"></span>
+                </div>
+                <div class="table-wrap">
+                    <table class="source-table">
+                        <thead>
+                            <tr>
+                                <th>來源列</th>
+                                <th>原始代號</th>
+                                <th>本次使用代號</th>
+                                <th>單位名稱</th>
+                                <th>日期分類</th>
+                                <th>原始欄位</th>
+                            </tr>
+                        </thead>
+                        <tbody id="sourceTableBody"></tbody>
+                    </table>
+                </div>
+            </section>
+
+            <section class="panel mapping-panel" aria-labelledby="comparisonTitle">
+                <div class="section-heading compact-heading">
+                    <div>
+                        <h3 id="comparisonTitle">單位舊新對照</h3>
+                        <p class="muted">分析完成會自動下載初稿；可直接變更兩側單位、取消配對、確認無對應或新增關係，再下載更新版。SmartFlow 免換碼不代表組織異動已確認。</p>
+                    </div>
+                </div>
+                <div class="table-toolbar">
+                    <label class="search-field">
+                        <span class="visually-hidden">搜尋對照資料</span>
+                        <input id="searchInput" type="search" placeholder="搜尋代號、名稱、備註或來源列">
+                    </label>
+                    <label class="filter-field">
+                        <span class="visually-hidden">篩選判定</span>
+                        <select id="judgmentFilter">
+                            <option value="">所有判定</option>
+                        </select>
+                    </label>
+                    <label class="filter-field">
+                        <span class="visually-hidden">排序</span>
+                        <select id="sortSelect">
+                            <option value="source">依來源順序</option>
+                            <option value="oldCode">依舊單位代號</option>
+                            <option value="newCode">依新單位代號</option>
+                            <option value="judgment">依對照判定</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="table-wrap comparison-wrap">
+                    <table class="comparison-table">
+                        <thead>
+                            <tr>
+                                <th>舊單位代號／名稱</th>
+                                <th>新單位代號／名稱</th>
+                                <th>對照判定</th>
+                                <th>SmartFlow</th>
+                                <th>說明／來源</th>
+                                <th>新單位備註</th>
+                                <th>舊單位備註</th>
+                                <th>確認</th>
+                            </tr>
+                        </thead>
+                        <tbody id="comparisonTableBody"></tbody>
+                    </table>
+                </div>
+                <p id="visibleRowCount" class="table-footnote"></p>
+            </section>
+        </section>
+        <footer class="page-footer">組織單位異動比對 · 檔案內容不會上傳或寫入 Console</footer>
+    </main>
+</body>
+</html>
