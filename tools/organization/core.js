@@ -244,7 +244,7 @@ function addRow(rows, oldRecord, newRecord, fields = {}) {
     const newCode = newRecord?.normalizedCode ?? "";
     const sameSmartFlow = Boolean(oldCode && newCode && smartFlowCode(oldCode) === smartFlowCode(newCode));
     const conflict = Boolean(fields.conflict || (oldRecord && newRecord && notesContradict(oldRecord, newRecord)));
-    let judgment = fields.judgment ?? (oldRecord ? "舊單位無對應" : "新單位無對應");
+    let judgment = fields.judgment ?? (oldRecord ? "無對應新單位" : "無對應舊單位");
     if (conflict) judgment = "資料衝突";
     rows.push({
         id: `row-${rows.length + 1}`,
@@ -467,7 +467,7 @@ export function analyzeRecords(records, year, roleOverrides = {}) {
         const duplicateReason = duplicateIds.has(record.id) ? "代號重複，已停用自動配對。" : "";
         const qualityReason = !record.normalizedCode || !record.unitName ? "代號或名稱缺漏，無法可靠配對。" : "";
         addRow(rows, record, null, {
-            judgment: duplicateReason || reasons.length > 0 || qualityReason ? "資料衝突" : "舊單位無對應",
+            judgment: duplicateReason || reasons.length > 0 || qualityReason ? "資料衝突" : "無對應新單位",
             reason: [...new Set([duplicateReason, ...reasons, qualityReason, "未找到可靠的新單位候選。"].filter(Boolean))].join(" "),
             conflict: Boolean(duplicateReason || reasons.length > 0 || qualityReason)
         });
@@ -488,7 +488,7 @@ export function analyzeRecords(records, year, roleOverrides = {}) {
             ? "備註標示更名，但目前未找到可配對的舊單位；SmartFlow 代號是否變更待確認。"
             : "未找到可靠的舊單位候選。";
         addRow(rows, null, record, {
-            judgment: duplicateReason || reasons.length > 0 || qualityReason ? "資料衝突" : "新單位無對應",
+            judgment: duplicateReason || reasons.length > 0 || qualityReason ? "資料衝突" : "無對應舊單位",
             reason: [...new Set([duplicateReason, ...reasons, qualityReason, dateReason, unmatchedReason].filter(Boolean))].join(" "),
             renameWithoutSource,
             conflict: Boolean(duplicateReason || reasons.length > 0 || qualityReason)
@@ -640,8 +640,8 @@ export function summarize(records, rows, checks) {
     const uniqueCodes = new Set(records.map((record) => record.normalizedCode).filter(Boolean));
     const explicit = rows.filter((row) => row.confidence === "explicit" && !row.conflict).length;
     const suspicious = rows.filter((row) => row.judgment === "疑似對應").length;
-    const oldUnmatched = rows.filter((row) => row.judgment === "舊單位無對應" && row.oldRecord && !row.newRecord && !row.unclassifiedRecord).length;
-    const newUnmatched = rows.filter((row) => row.judgment === "新單位無對應" && row.newRecord && !row.oldRecord && !row.unclassifiedRecord).length;
+    const oldUnmatched = rows.filter((row) => row.judgment === "無對應新單位" && row.oldRecord && !row.newRecord && !row.unclassifiedRecord).length;
+    const newUnmatched = rows.filter((row) => row.judgment === "無對應舊單位" && row.newRecord && !row.oldRecord && !row.unclassifiedRecord).length;
     const smartFlow = rows.filter((row) => row.smartFlowUnchanged).length;
     const status = checks.some((item) => item.status === "FAIL")
         ? "FAIL"

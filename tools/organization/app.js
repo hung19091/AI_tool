@@ -234,7 +234,7 @@ function makeStandaloneRow(record, analysis) {
             oldRecord: record,
             newRecord: null,
             unclassifiedRecord: null,
-            judgment: conflict ? "資料衝突" : "舊單位無對應",
+            judgment: conflict ? "資料衝突" : "無對應新單位",
             reason: "此來源列未與其他單位建立對應。",
             confidence: "",
             smartFlowUnchanged: false,
@@ -249,7 +249,7 @@ function makeStandaloneRow(record, analysis) {
             oldRecord: null,
             newRecord: record,
             unclassifiedRecord: null,
-            judgment: conflict ? "資料衝突" : "新單位無對應",
+            judgment: conflict ? "資料衝突" : "無對應舊單位",
             reason: "此來源列未與其他單位建立對應。",
             confidence: "",
             smartFlowUnchanged: false,
@@ -296,7 +296,7 @@ function refreshTouchedRow(row, recordMap, analysis) {
         row.confirmed = false;
         row.judgment = row.oldRecord && row.newRecord
             ? "人工待確認"
-            : row.oldRecord ? "舊單位無對應" : row.newRecord ? "新單位無對應" : "待分類";
+            : row.oldRecord ? "無對應新單位" : row.newRecord ? "無對應舊單位" : "待分類";
     } else {
         row.conflict = false;
     }
@@ -637,7 +637,7 @@ function handleComparisonChange(event) {
         row.reason = "人工調整配對；請確認關係與備註是否一致。";
         row.judgment = row.oldRecord && row.newRecord
             ? "人工待確認"
-            : row.oldRecord ? "舊單位無對應" : row.newRecord ? "新單位無對應" : "待分類";
+            : row.oldRecord ? "無對應新單位" : row.newRecord ? "無對應舊單位" : "待分類";
         row.smartFlowUnchanged = Boolean(
             row.oldRecord?.normalizedCode &&
             row.newRecord?.normalizedCode &&
@@ -686,7 +686,7 @@ function handleComparisonClick(event) {
         row.confidence = "";
         row.smartFlowUnchanged = false;
         row.confirmed = false;
-        row.judgment = "舊單位無對應";
+        row.judgment = "無對應新單位";
         row.reason = "人工取消錯誤配對；舊單位保留為無對應。";
         row.conflict = false;
         ensureRepresentedRows();

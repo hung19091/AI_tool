@@ -147,8 +147,26 @@ describe("組織單位異動比對核心", () => {
             record("r1", "610320", "已裁撤單位", "old", { remark: "裁撤" })
         ], 2027);
 
-        expect(analysis.rows[0].judgment).toBe("舊單位無對應");
+        expect(analysis.rows[0].judgment).toBe("無對應新單位");
         expect(analysis.rows[0].newRecord).toBeNull();
+    });
+
+    it("無對應判定指出缺少的新舊側，摘要仍正確統計", () => {
+        const analysis = analyzeRecords([
+            record("r1", "610320", "裁撤測試單位", "old"),
+            record("r2", "680901", "新增測試組織", "new")
+        ], 2027);
+        const checks = runIntegrityChecks(analysis.records, analysis.rows, 2027);
+        const summary = summarize(analysis.records, analysis.rows, checks);
+        const mapping = exportWorkbook(XLSX, analysis.records, analysis.rows, checks, 2027)
+            .workbook.Sheets["單位舊新對照"];
+
+        expect(analysis.rows.find((row) => row.oldRecord)?.judgment).toBe("無對應新單位");
+        expect(analysis.rows.find((row) => row.newRecord)?.judgment).toBe("無對應舊單位");
+        expect(summary.oldUnmatched).toBe(1);
+        expect(summary.newUnmatched).toBe(1);
+        expect(mapping.E2.v).toBe("無對應新單位");
+        expect(mapping.E3.v).toBe("無對應舊單位");
     });
 
     it("重複代號不會被自動配對或標為已確認", () => {
@@ -266,7 +284,7 @@ describe("組織單位異動比對核心", () => {
         ], 2027);
         const row = analysis.rows[0];
 
-        expect(row.judgment).toBe("新單位無對應");
+        expect(row.judgment).toBe("無對應舊單位");
         expect(row.oldRecord).toBeNull();
         expect(row.newRecord.id).toBe("r1");
         expect(row.renameWithoutSource).toBe(true);
