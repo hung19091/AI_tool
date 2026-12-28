@@ -364,10 +364,10 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
     const summaryRows = [
         ["來源代號涵蓋", `IF(COUNTIF(I${firstTestDataRow}:I${lastTestDataRow},"FAIL")=0,"PASS","FAIL")`, "逐筆確認必要代號、名稱及來源資料出現在整理結果。"],
         ["重複代號", `IF(COUNTIF(G${firstTestDataRow}:G${lastTestDataRow},"是")=0,"PASS","FAIL")`, "任何重複代號均標示 FAIL，不自動消解。"],
-        ["未處理來源資料", `IF(COUNTIF(H${firstTestDataRow}:H${lastTestDataRow},"否")=0,"PASS","FAIL")`, "待分類或缺少必要代號／名稱的資料標示 FAIL。"],
+        ["未處理來源資料", `IF(COUNTIF(H${firstTestDataRow}:H${lastTestDataRow},"否")=0,"PASS","FAIL")`, "有待分類資料時標示 FAIL；代號、名稱缺漏或來源未涵蓋由「來源代號涵蓋」檢查。"],
         ["多個舊單位指向同一新單位", `IF(SUM('單位舊新對照'!$P$2:$P$${mappingLast})=0,"PASS","WARNING")`, "存在時需人工確認，不假設一對一。"],
         ["一個舊單位指向多個新單位", `IF(SUM('單位舊新對照'!$Q$2:$Q$${mappingLast})=0,"PASS","WARNING")`, "存在時需人工確認，不假設一對一。"],
-        ["尚未確認的衝突", `IF(OR(COUNTIF('單位舊新對照'!$R$2:$R$${mappingLast},"否")>0,COUNTIF('單位舊新對照'!$S$2:$S$${mappingLast},"是")>0),"WARNING","PASS")`, "涵蓋疑似配對、待分類與資料衝突。"]
+        ["尚未確認的衝突", `IF(OR(COUNTIF('單位舊新對照'!$R$2:$R$${mappingLast},"否")>0,COUNTIF('單位舊新對照'!$S$2:$S$${mappingLast},"是")>0),"WARNING","PASS")`, "有未確認配對、無對應結果或資料衝突時標示 WARNING。"]
     ];
     for (let index = 0; index < summaryRows.length; index += 1) {
         const row = 6 + index;

@@ -412,6 +412,8 @@ describe("Excel 解析與匯出", () => {
         expect(testing.F14.f).toContain("COUNTIF");
         expect(testing.A5.v).toBe("完整性檢查");
         expect(testing.A6.v).toBe("來源代號涵蓋");
+        expect(testing.C8.v).toContain("有待分類資料時標示 FAIL");
+        expect(testing.C11.v).toContain("可與分類 FAIL 同時出現");
         expect(summarize(analysis.records, analysis.rows, checks).sourceRows).toBe(1);
         const outputBytes = await writeStyledWorkbook(XLSX, workbook, stylePlan);
         expectZipEntriesToBeFullyIndexed(outputBytes);
