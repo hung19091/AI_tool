@@ -11,6 +11,10 @@ Static browser tools hosted by GitHub Pages. The organization-change tool compar
 
 The GitHub Pages site uses the same static files. No API, login, build step, or network access is required by the tool at runtime.
 
+## Direct tool links
+
+The toolbox URL accepts a `tool` query parameter using the stable ID in `tools.json`, for example `?tool=organization` or `?tool=json`. Selecting a tool from the menu updates the address bar, and browser back/forward restores the selected tool.
+
 ## Organization-change workflow
 
 1. Select an `.xlsx` file (maximum 15 MB) and set the change year.

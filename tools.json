@@ -1,25 +1,31 @@
 [
     {
+        "id":"unicode",
         "name":"Unicode 解碼器",
         "url":"tools/unicode.html"
     },
     {
+        "id":"json",
         "name":"JSON 工具",
         "url":"tools/json.html"
     },
     {
+        "id":"url",
         "name":"URL 還原",
         "url":"tools/url.html"
     },
     {
+        "id":"html",
         "name":"HTML 編碼",
         "url":"tools/html.html"
     },
     {
+        "id":"compare",
         "name":"TFS Compare",
         "url":"tools/compare.html"
     },
     {
+        "id":"organization",
         "name":"組織單位異動比對",
         "url":"tools/organization/index.html"
     }

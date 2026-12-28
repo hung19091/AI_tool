@@ -93,6 +93,8 @@ const loadMessage=document.getElementById('loadMessage');
 const retryButton=document.getElementById('retryButton');
 let loadTimer;
 let currentTool;
+let tools=[];
+let frameInitialized=false;
 
 function showStatus(message,retry){
     loadStatus.hidden=false;
@@ -111,8 +113,41 @@ function loadTool(tool){
         showStatus(`「${tool.name}」載入時間較長，請檢查網路後重試。`,()=>loadTool(tool));
     },10000);
 
-    frame.src=tool.url;
+    const toolUrl=new URL(tool.url,window.location.href).href;
+    if(frameInitialized){
+        frame.contentWindow.location.replace(toolUrl);
+    }else{
+        frame.src=toolUrl;
+        frameInitialized=true;
+    }
 }
+
+function loadToolFromUrl(){
+    if(tools.length===0) return;
+
+    const requestedId=new URLSearchParams(window.location.search).get('tool');
+    const tool=requestedId===null ? tools[0] : tools.find(item=>item.id===requestedId);
+    if(!tool){
+        currentTool=null;
+        clearTimeout(loadTimer);
+        frame.hidden=true;
+        showStatus(`找不到工具「${requestedId}」，請從上方選單選擇。`);
+        return;
+    }
+
+    loadTool(tool);
+}
+
+function selectTool(tool){
+    const url=new URL(window.location.href);
+    if(url.searchParams.get('tool')!==tool.id){
+        url.searchParams.set('tool',tool.id);
+        history.pushState({toolId:tool.id},'',url);
+    }
+    loadTool(tool);
+}
+
+window.addEventListener('popstate',loadToolFromUrl);
 
 frame.onload=()=>{
     if(!currentTool) return;
@@ -138,19 +173,24 @@ async function loadMenu(){
     try{
         const response=await fetch('./tools.json');
         if(!response.ok) throw new Error(`HTTP ${response.status}`);
-        const tools=await response.json();
+        tools=await response.json();
+        const ids=tools.map(tool=>tool.id);
+        if(ids.some(id=>typeof id!=='string' || id.length===0) || new Set(ids).size!==ids.length){
+            throw new Error('工具清單必須包含不重複的工具 ID。');
+        }
 
         menu.replaceChildren();
         tools.forEach(tool=>{
             const btn=document.createElement('button');
             btn.className='tool-btn';
+            btn.dataset.toolId=tool.id;
             btn.innerText=tool.name;
-            btn.onclick=()=>loadTool(tool);
+            btn.onclick=()=>selectTool(tool);
             menu.appendChild(btn);
         });
 
         if(tools.length>0){
-            loadTool(tools[0]);
+            loadToolFromUrl();
         }else{
             showStatus('工具清單為空。');
         }
