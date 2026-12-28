@@ -25,10 +25,15 @@ The toolbox URL accepts a `tool` query parameter using the stable ID in `tools.j
 
 The source-row detail control exposes source cells for review. Formula cells and Excel error values are not evaluated or used as data; affected rows receive a warning. Hidden worksheets are not included. `.xls`, `.xlsm`, and files larger than 15 MB are rejected. Use a current Microsoft Edge or Chrome for the local styled `.xlsx` download.
 
+Rows that cannot be reliably classified remain unclassified and require manual review. For visibility, the tool provisionally places them in the old-unit columns by default; it suggests the new-unit columns when the effective date is January 1 of the selected year, when a positive 「更名／改名」 remark is present without evidence of an existing unit, or when the remark includes 「新增」 and the end-date column exists and is blank. An earlier effective date, selected-year change date, blank end-date column, and positive 「改隸／轉隸／更名」 remark instead suggest a continuing unit on the old side. Negated remarks do not trigger these hints. This is only a review hint: the row remains **待分類**, is not treated as a confirmed classification or pairing, and still fails the processed-data check until manually classified. The unit identity appears once in columns A–D, with its source reference in the visible **未分類來源** column; formula warnings are retained.
+
 ### Conservative matching rules
 
 - Old units are classified only when the end date is December 31 of the year before the selected year or January 1 of the selected year.
 - New units are classified only when the effective date is January 1 of the selected year and no end date is present.
+- For an otherwise unclassified row, an effective date of January 1 in the selected year is enough to place it provisionally on the new-unit side, with the note 「按照啟用日判斷為新單位；請人工確認。」.
+- An otherwise unclassified row with an earlier effective date, no end date, a change date in the selected year, and a positive transfer or rename remark is shown as an existing unit on the old side with a concise reminder to review SmartFlow hierarchy / approval settings.
+- A positive rename remark outside that existing-unit date pattern is a new-side hint; when no old unit can be reliably paired, the tool does not invent one and marks the SmartFlow old code as requiring review.
 - Other dates, including in-year changes to continuing units, require manual classification. Change date is context, not proof that a unit is new or old.
 - An explicit, unique code in an old unit's remark can create a confirmed candidate only when the target exists uniquely among new units. Conflicting or duplicate codes are not auto-matched.
 - A destination name explicitly introduced in an old unit's remark can also create a confirmed match when it exactly matches one eligible new unit after whitespace and Unicode normalization, and both source and target codes are unique. Near-matching remark names may be shown as extra review evidence, but are never auto-confirmed; ambiguous names remain for manual review.

@@ -262,6 +262,7 @@ function makeStandaloneRow(record, analysis) {
         oldRecord: null,
         newRecord: null,
         unclassifiedRecord: record,
+        suggestedRole: analysis.rows.find((row) => row.unclassifiedRecord?.id === record.id)?.suggestedRole,
         judgment: "待分類",
         reason: "日期條件不足以判斷新舊，請人工分類。",
         confidence: "",
@@ -462,6 +463,20 @@ function rowColorClass(row) {
 
 function makeUnitCell(row, side) {
     const cell = node("td");
+    if (row.unclassifiedRecord) {
+        const suggestedSide = row.suggestedRole === "old" ? "oldRecord" : "newRecord";
+        if (side === suggestedSide) {
+            const record = row.unclassifiedRecord;
+            cell.append(
+                node("strong", "", `初步判定${row.suggestedRole === "old" ? "舊" : "新"}單位（待覆核）`),
+                node("span", "unit-option", unitLabel(record)),
+                node("small", "source-ref", `${record.sourceFile} · ${record.sourceSheet}!${record.sourceRow}`)
+            );
+        } else {
+            cell.append(node("span", "muted", "—"));
+        }
+        return cell;
+    }
     cell.append(makeUnitSelect(row, side));
     const record = row[side];
     if (record) {
@@ -476,8 +491,16 @@ function makeComparisonRow(row) {
     tr.dataset.row = row.id;
     tr.append(makeUnitCell(row, "oldRecord"), makeUnitCell(row, "newRecord"));
     const judgment = node("td", "judgment-cell", row.judgment);
-    const sf = node("td", "", row.smartFlowUnchanged ? "免換碼" : row.oldRecord && row.newRecord ? "需確認" : "—");
+    const sf = node("td", "", row.smartFlowUnchanged
+        ? "免換碼"
+        : row.oldRecord && row.newRecord
+            ? "需確認"
+            : row.renameWithoutSource ? "更名；舊代號待確認" : "—");
     const reason = node("td", "reason-cell", row.reason || "—");
+    if (row.unclassifiedRecord) {
+        const record = row.unclassifiedRecord;
+        reason.append(node("small", "source-ref", `待覆核來源：${record.sourceFile} · ${record.sourceSheet}!${record.sourceRow}`));
+    }
     if (row.oldRecord || row.newRecord) {
         const sourceText = [
             row.oldRecord && `舊：${row.oldRecord.sourceSheet}!${row.oldRecord.sourceRow}`,
@@ -485,14 +508,21 @@ function makeComparisonRow(row) {
         ].filter(Boolean).join(" · ");
         reason.append(node("small", "source-ref", sourceText));
     }
-    const newRemark = node("td", "notes-cell", row.newRecord?.remark || "—");
-    const oldRemark = node("td", "notes-cell", row.oldRecord?.remark || "—");
+    const suggestedOldRecord = row.unclassifiedRecord && row.suggestedRole === "old" ? row.unclassifiedRecord : null;
+    const suggestedNewRecord = row.unclassifiedRecord && row.suggestedRole === "new" ? row.unclassifiedRecord : null;
+    const newRemark = node("td", "notes-cell", row.newRecord?.remark || suggestedNewRecord?.remark || "—");
+    const oldRemark = node("td", "notes-cell", row.oldRecord?.remark || suggestedOldRecord?.remark || "—");
     const action = node("td", "confirm-control");
     if (row.unclassifiedRecord) {
         const role = node("select", "role-select");
         role.dataset.action = "classify";
         role.dataset.row = row.id;
         role.dataset.record = row.unclassifiedRecord.id;
+        action.append(node(
+            "small",
+            "source-ref",
+            `初步建議${row.suggestedRole === "old" ? "舊" : "新"}單位；請覆核後再選分類。`
+        ));
         for (const [value, label] of [["review", "保留待分類"], ["old", "改列為舊單位"], ["new", "改列為新單位"]]) {
             const option = node("option", "", label);
             option.value = value;

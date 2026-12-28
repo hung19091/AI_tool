@@ -101,10 +101,52 @@ export function recordRole(record, year, override) {
     if (override === "old" || override === "new") return override;
     if (override === "review") return "review";
 
-    if (record.endDate && OLD_END_DATES(year).has(record.endDate)) return "old";
-    if (record.effectiveDate === `${year}-01-01` && !record.endDate) return "new";
+    const effectiveDateIsNew = record.effectiveDate === `${year}-01-01`;
+    if (record.endDate && OLD_END_DATES(year).has(record.endDate)) return effectiveDateIsNew ? "review" : "old";
+    if (effectiveDateIsNew && !record.endDate) return "new";
+    if (effectiveDateIsNew) return "review";
     if (record.changeDate && record.changeDate.startsWith(`${year}-`)) return "review";
     return "review";
+}
+
+function hasPositiveRenameRemark(note) {
+    const text = String(note ?? "");
+    return /更名|改名/.test(text) &&
+        !/(?:尚未|未|無|沒有|非|不(?:再)?|取消|撤銷)\s*(?:更名|改名)|(?:更名|改名)\s*(?:取消|撤銷|作廢)/.test(text);
+}
+
+function isExistingUnitChange(record, year) {
+    const note = String(record.remark ?? "");
+    const transferMentioned = /改隸|轉隸/.test(note) &&
+        !/(?:尚未|未|無|沒有|非|不(?:再)?|取消|撤銷)\s*(?:改隸|轉隸)|(?:改隸|轉隸)\s*(?:取消|撤銷|作廢)/.test(note);
+    const renameMentioned = hasPositiveRenameRemark(note);
+    const endDateIsKnownBlank = record.endDateFieldPresent === true &&
+        !String(record.endDate ?? "").trim() &&
+        !(record.parseWarnings ?? []).some((warning) =>
+            /停用／裁撤日 (?:無法解析|儲存格是公式)/.test(warning)
+        );
+    return Boolean(
+            (transferMentioned || renameMentioned) &&
+        endDateIsKnownBlank &&
+        record.changeDate?.startsWith(`${year}-`) &&
+        record.effectiveDate &&
+        record.effectiveDate < `${year}-01-01`
+    );
+}
+
+function suggestUnclassifiedRole(record, year) {
+    const remark = String(record.remark ?? "");
+    if (record.effectiveDate === `${year}-01-01`) return "new";
+    if (isExistingUnitChange(record, year)) return "old";
+    if (hasPositiveRenameRemark(remark)) return "new";
+    const hasAdditionText = remark.includes("新增") &&
+        !/(?:尚未|未|無|沒有|非|不|取消|撤銷)\s*新增|新增\s*(?:取消|撤銷|作廢)/.test(remark);
+    const endDateIsKnownBlank = record.endDateFieldPresent === true &&
+        !String(record.endDate ?? "").trim() &&
+        !(record.parseWarnings ?? []).some((warning) =>
+            /停用／裁撤日 (?:無法解析|儲存格是公式)/.test(warning)
+        );
+    return hasAdditionText && endDateIsKnownBlank ? "new" : "old";
 }
 
 export function smartFlowCode(code) {
@@ -200,6 +242,7 @@ function addRow(rows, oldRecord, newRecord, fields = {}) {
         reason: fields.reason ?? "",
         confidence: fields.confidence ?? "",
         smartFlowUnchanged: sameSmartFlow,
+        renameWithoutSource: Boolean(fields.renameWithoutSource),
         conflict,
         confirmed: Boolean(fields.confirmed && !conflict),
         touched: false
@@ -422,23 +465,52 @@ export function analyzeRecords(records, year, roleOverrides = {}) {
         const reasons = conflictReasons.get(record.id) ?? [];
         const duplicateReason = duplicateIds.has(record.id) ? "代號重複，已停用自動配對。" : "";
         const qualityReason = !record.normalizedCode || !record.unitName ? "代號或名稱缺漏，無法可靠配對。" : "";
+        const renameWithoutSource = hasPositiveRenameRemark(record.remark);
+        const dateReason = record.effectiveDate === `${year}-01-01`
+            ? record.endDate
+                ? "按照啟用日初步判斷為新單位，但裁撤日有值，日期衝突，請人工確認。"
+                : "按照啟用日判斷為新單位；請人工確認。"
+            : "";
+        const unmatchedReason = renameWithoutSource
+            ? "備註標示更名，但目前未找到可配對的舊單位；SmartFlow 代號是否變更待確認。"
+            : "未找到可靠的舊單位候選。";
         addRow(rows, null, record, {
             judgment: duplicateReason || reasons.length > 0 || qualityReason ? "資料衝突" : "新單位無對應",
-            reason: [...new Set([duplicateReason, ...reasons, qualityReason, "未找到可靠的舊單位候選。"].filter(Boolean))].join(" "),
+            reason: [...new Set([duplicateReason, ...reasons, qualityReason, dateReason, unmatchedReason].filter(Boolean))].join(" "),
+            renameWithoutSource,
             conflict: Boolean(duplicateReason || reasons.length > 0 || qualityReason)
         });
         usedNew.add(record.id);
     }
     for (const record of effectiveRecords.filter((item) => item.role !== "old" && item.role !== "new")) {
+        const existingUnitChange = isExistingUnitChange(record, year);
+        const suggestedRole = suggestUnclassifiedRole(record, year);
+        const suggestionReason = existingUnitChange
+            ? `${hasPositiveRenameRemark(record.remark) ? "既有單位更名" : "既有單位改隸"}；代號暫維持，請確認 SmartFlow 隸屬／簽核設定。`
+            : suggestedRole === "new"
+            ? record.effectiveDate === `${year}-01-01`
+                ? record.endDate
+                    ? "按照啟用日初步判斷為新單位，但裁撤日有值，日期衝突，請人工確認。"
+                    : "按照啟用日判斷為新單位；請人工確認。"
+                : hasPositiveRenameRemark(record.remark)
+                    ? "備註標示更名，暫列新單位；目前未找到舊單位配對，請人工確認 SmartFlow 代號。"
+                    : "程式初步放在新單位欄（備註含「新增」且裁撤日欄存在並空白）；不是確認結果，需人工覆核。"
+            : "程式初步放在舊單位欄（未同時符合新單位線索）；不是確認結果，需人工覆核。";
+        const classificationReason = suggestedRole === "new" || existingUnitChange
+            ? ""
+            : record.changeDate?.startsWith(`${year}-`)
+                ? "異動日期落在設定年度，但啟用／裁撤日期不足以可靠判斷新舊；請手動分類。"
+                : "日期資料不足以判斷新舊；請手動分類或保留為待處理。";
+        const warningReason = record.parseWarnings?.length ? ` ${record.parseWarnings.join(" ")}` : "";
         const row = {
             id: `row-${rows.length + 1}`,
             oldRecord: null,
             newRecord: null,
             unclassifiedRecord: record,
+            suggestedRole,
+            renameWithoutSource: suggestedRole === "new" && hasPositiveRenameRemark(record.remark),
             judgment: "待分類",
-            reason: record.changeDate?.startsWith(`${year}-`)
-                ? "異動日期落在設定年度，但啟用／裁撤日期不足以可靠判斷新舊；請手動分類。"
-                : "日期資料不足以判斷新舊；請手動分類或保留為待處理。",
+            reason: `${classificationReason}${classificationReason ? " " : ""}${suggestionReason}${warningReason}`,
             confidence: "",
             smartFlowUnchanged: false,
             conflict: Boolean(!record.normalizedCode || !record.unitName || record.parseWarnings?.length),

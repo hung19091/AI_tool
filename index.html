@@ -103,6 +103,31 @@ function showStatus(message,retry){
     retryButton.onclick=retry || null;
 }
 
+function inferToolId(url){
+    const segments=new URL(url,window.location.href).pathname.split('/').filter(Boolean);
+    const filename=segments.pop() || '';
+    return filename.toLowerCase()==='index.html'
+        ? segments.pop() || ''
+        : filename.replace(/\.html$/i,'');
+}
+
+function normalizeTools(items){
+    if(!Array.isArray(items)) throw new Error('工具清單格式無效：預期為陣列。');
+    const normalized=items.map((tool,index)=>{
+        if(!tool || typeof tool.name!=='string' || typeof tool.url!=='string'){
+            throw new Error(`工具清單第 ${index+1} 筆缺少名稱或網址。`);
+        }
+        const id=typeof tool.id==='string' && tool.id.trim()
+            ? tool.id.trim()
+            : inferToolId(tool.url);
+        if(!id) throw new Error(`工具清單第 ${index+1} 筆無法推導工具 ID。`);
+        return {...tool,id};
+    });
+    const ids=normalized.map(tool=>tool.id);
+    if(new Set(ids).size!==ids.length) throw new Error('工具清單包含重複的工具 ID。');
+    return normalized;
+}
+
 function loadTool(tool){
     currentTool=tool;
     clearTimeout(loadTimer);
@@ -172,12 +197,8 @@ async function loadMenu(){
     showStatus('正在載入工具清單…');
     try{
         const response=await fetch('./tools.json');
-        if(!response.ok) throw new Error(`HTTP ${response.status}`);
-        tools=await response.json();
-        const ids=tools.map(tool=>tool.id);
-        if(ids.some(id=>typeof id!=='string' || id.length===0) || new Set(ids).size!==ids.length){
-            throw new Error('工具清單必須包含不重複的工具 ID。');
-        }
+        if(!response.ok) throw new Error(`工具清單載入失敗（HTTP ${response.status}）。`);
+        tools=normalizeTools(await response.json());
 
         menu.replaceChildren();
         tools.forEach(tool=>{
@@ -196,7 +217,10 @@ async function loadMenu(){
         }
     }catch(error){
         console.error('工具清單載入失敗：',error);
-        showStatus('工具清單載入失敗，請檢查網路後重試。',loadMenu);
+        const message=error instanceof TypeError
+            ? '無法連線取得工具清單，請檢查網路後重試。'
+            : error instanceof Error ? error.message : '工具清單載入失敗，請重試。';
+        showStatus(message,loadMenu);
     }
 }
 

@@ -25,6 +25,7 @@ function record(id, code, name, side, extra = {}) {
         changeDate: side === "old" || side === "new" ? "2027-01-01" : "",
         effectiveDate: side === "new" ? "2027-01-01" : "2024-01-01",
         endDate: side === "old" ? "2026-12-31" : "",
+        endDateFieldPresent: true,
         parentCode: "",
         remark: "",
         parseWarnings: [],
@@ -225,6 +226,112 @@ describe("組織單位異動比對核心", () => {
         expect(runIntegrityChecks(analysis.records, analysis.rows, 2027).find((check) => check.id === "processed").status).toBe("FAIL");
     });
 
+    it("備註提及新增且裁撤日欄確實空白時只建議新單位側，仍要求人工覆核", () => {
+        const analysis = analyzeRecords([
+            record("r1", "990001", "新設測試單位", "review", { remark: "新增單位" })
+        ], 2027);
+        const row = analysis.rows[0];
+
+        expect(row.suggestedRole).toBe("new");
+        expect(analysis.rows).toHaveLength(1);
+        expect(row.unclassifiedRecord.id).toBe("r1");
+        expect(row.newRecord).toBeNull();
+        expect(row.judgment).toBe("待分類");
+        expect(row.confirmed).toBe(false);
+        expect(row.reason).toContain("程式初步放在新單位欄");
+        expect(runIntegrityChecks(analysis.records, analysis.rows, 2027)
+            .find((check) => check.id === "processed").status).toBe("FAIL");
+    });
+
+    it("設定年度的啟用日優先提供新單位初判，並明確要求人工確認", () => {
+        const analysis = analyzeRecords([
+            record("r1", "990010", "依啟用日判斷單位", "review", {
+                effectiveDate: "2027-01-01",
+                endDate: "2026-12-31"
+            })
+        ], 2027);
+
+        expect(analysis.rows[0].suggestedRole).toBe("new");
+        expect(analysis.rows[0].unclassifiedRecord.id).toBe("r1");
+        expect(analysis.rows[0].newRecord).toBeNull();
+        expect(analysis.rows[0].reason).toContain("按照啟用日初步判斷為新單位");
+        expect(analysis.rows[0].reason).toContain("日期衝突");
+        expect(analysis.rows[0].confirmed).toBe(false);
+    });
+
+    it("更名備註的新單位沒有舊單位列時不捏造配對，提醒 SmartFlow 代號待確認", () => {
+        const analysis = analyzeRecords([
+            record("r1", "990011", "更名後單位", "new", { remark: "本單位更名" })
+        ], 2027);
+        const row = analysis.rows[0];
+
+        expect(row.judgment).toBe("新單位無對應");
+        expect(row.oldRecord).toBeNull();
+        expect(row.newRecord.id).toBe("r1");
+        expect(row.renameWithoutSource).toBe(true);
+        expect(row.reason).toContain("備註標示更名");
+        expect(row.reason).toContain("SmartFlow 代號是否變更待確認");
+        expect(row.confirmed).toBe(false);
+    });
+
+    it("未更名的否定備註不觸發更名提示", () => {
+        const analysis = analyzeRecords([
+            record("r1", "990012", "維持原名單位", "new", { remark: "未更名" })
+        ], 2027);
+
+        expect(analysis.rows[0].renameWithoutSource).toBe(false);
+    });
+
+    it("既有單位於年度內改隸且裁撤日空白時使用精簡覆核說明", () => {
+        const analysis = analyzeRecords([
+            record("r1", "260200", "財務部", "review", {
+                changeDate: "2027-01-01",
+                effectiveDate: "2024-02-05",
+                endDate: "",
+                endDateFieldPresent: true,
+                remark: "改隸<財務群>，原財務投資暨企劃群"
+            })
+        ], 2027);
+        const row = analysis.rows[0];
+
+        expect(row.suggestedRole).toBe("old");
+        expect(row.judgment).toBe("待分類");
+        expect(row.reason).toBe("既有單位改隸；代號暫維持，請確認 SmartFlow 隸屬／簽核設定。");
+        expect(row.confirmed).toBe(false);
+    });
+
+    it("既有單位於年度內更名且裁撤日空白時先列舊側並提醒代號維持", () => {
+        const analysis = analyzeRecords([
+            record("r1", "260000", "財務群", "review", {
+                changeDate: "2027-01-01",
+                effectiveDate: "2024-09-01",
+                endDate: "",
+                endDateFieldPresent: true,
+                remark: "更名，原財務投資暨企劃群"
+            })
+        ], 2027);
+        const row = analysis.rows[0];
+
+        expect(row.suggestedRole).toBe("old");
+        expect(row.judgment).toBe("待分類");
+        expect(row.reason).toBe("既有單位更名；代號暫維持，請確認 SmartFlow 隸屬／簽核設定。");
+        expect(row.confirmed).toBe(false);
+    });
+
+    it("不符合新增線索、裁撤欄缺失或新增語意否定時只建議舊單位側", () => {
+        const analysis = analyzeRecords([
+            record("r1", "990001", "一般待分類單位", "review", { remark: "組織調整" }),
+            record("r2", "990002", "欄位缺失單位", "review", {
+                remark: "新增單位",
+                endDateFieldPresent: false
+            }),
+            record("r3", "990003", "否定新增單位", "review", { remark: "取消新增" })
+        ], 2027);
+
+        expect(analysis.rows.map((row) => row.suggestedRole)).toEqual(["old", "old", "old"]);
+        expect(analysis.rows.every((row) => row.judgment === "待分類" && !row.confirmed)).toBe(true);
+    });
+
     it("多個舊單位指向同一新單位時只警告，不強制一對一", () => {
         const analysis = analyzeRecords([
             record("r1", "610101", "舊甲", "old", { remark: "改為680402" }),
@@ -319,6 +426,80 @@ describe("Excel 解析與匯出", () => {
         expect(output.Sheets["單位舊新對照"].I2.s.fgColor.rgb).toBe("FBE8E8");
         expect(stylePlan.sheets[0].freezePane).toEqual({ xSplit: 2, ySplit: 1 });
         expect(output.Sheets["單位舊新對照"]["!cols"][1].wch).toBe(43);
+    });
+
+    it("匯出待分類單位時，代號名稱來源顯示在對照表可見欄位", async () => {
+        const source = record("r1", "999100", "待分類測試單位", "review");
+        const analysis = analyzeRecords([source], 2027);
+        const checks = runIntegrityChecks(analysis.records, analysis.rows, 2027);
+        const result = exportWorkbook(XLSX, analysis.records, analysis.rows, checks, 2027);
+        const bytes = await writeStyledWorkbook(XLSX, result.workbook, result.stylePlan);
+        const output = XLSX.read(bytes, { type: "array", cellStyles: true });
+        const mapping = output.Sheets["單位舊新對照"];
+
+        expect(mapping.J1.v).toBe("未分類來源");
+        expect(mapping.J2.v).toContain("Changes!2");
+        expect(mapping.A2.v).toBe("999100");
+        expect(mapping.B2.v).toBe("待分類測試單位");
+        expect(mapping.E2.v).toBe("待分類");
+        expect(mapping.G2.v).toContain("程式初步放在舊單位欄");
+        expect(mapping["!cols"][9].hidden).not.toBe(true);
+        expect(mapping["!autofilter"].ref).toBe("A1:L2");
+    });
+
+    it("新增線索的待分類來源放在新單位欄，測試工作表仍列為待分類", () => {
+        const source = record("r1", "999101", "新設測試單位", "review", {
+            remark: "新增單位",
+            endDate: "",
+            endDateFieldPresent: true
+        });
+        const analysis = analyzeRecords([source], 2027);
+        const checks = runIntegrityChecks(analysis.records, analysis.rows, 2027);
+        const result = exportWorkbook(XLSX, analysis.records, analysis.rows, checks, 2027);
+        const mapping = result.workbook.Sheets["單位舊新對照"];
+        const test = result.workbook.Sheets["Excel測試"];
+
+        expect(mapping.C2.v).toBe("999101");
+        expect(mapping.D2.v).toBe("新設測試單位");
+        expect(mapping.A2.v).toBe("");
+        expect(mapping.E2.v).toBe("待分類");
+        expect(mapping.G2.v).toContain("需人工覆核");
+        expect(mapping.J2.v).toContain("Changes!2");
+        expect(test.K14.v).toBe("review");
+        expect(checks.find((check) => check.id === "processed").status).toBe("FAIL");
+    });
+
+    it("更名但缺少舊單位的匯出標示代號待確認", () => {
+        const source = record("r1", "990011", "更名後單位", "new", { remark: "本單位更名" });
+        const analysis = analyzeRecords([source], 2027);
+        const result = exportWorkbook(
+            XLSX,
+            analysis.records,
+            analysis.rows,
+            runIntegrityChecks(analysis.records, analysis.rows, 2027),
+            2027
+        );
+        const mapping = result.workbook.Sheets["單位舊新對照"];
+
+        expect(mapping.F2.v).toBe("更名；舊代號待確認");
+        expect(mapping.G2.v).toContain("SmartFlow 代號是否變更待確認");
+        expect(mapping.A2.v).toBe("");
+        expect(mapping.C2.v).toBe("990011");
+    });
+
+    it("待分類資料缺欄或有公式時明確標示，不輸出成無說明的空白列", async () => {
+        const source = record("r1", "", "", "review", {
+            parseWarnings: ["單位代號儲存格是公式；公式未執行且不採用快取值。"]
+        });
+        const analysis = analyzeRecords([source], 2027);
+        const checks = runIntegrityChecks(analysis.records, analysis.rows, 2027);
+        const result = exportWorkbook(XLSX, analysis.records, analysis.rows, checks, 2027);
+        const mapping = result.workbook.Sheets["單位舊新對照"];
+
+        expect(mapping.G2.v).toContain("公式未執行");
+        expect(mapping.A2.v).toBe("（無代號）");
+        expect(mapping.B2.v).toBe("（無名稱）");
+        expect(mapping.J2.v).toContain("Changes!2");
     });
 
     it("套用範例配色：舊單位紅色、新單位藍色、SmartFlow列綠色且置底", async () => {

@@ -190,6 +190,7 @@ export function readSheetRecords(profile, mapping, sourceFile, XLSX) {
             changeDate: dateValues.changeDate,
             effectiveDate: dateValues.effectiveDate,
             endDate: dateValues.endDate,
+            endDateFieldPresent: Number.isInteger(mapping.endDate),
             parentCode: parentValue instanceof Date ? "" : String(parentValue ?? "").trim(),
             parentUnit: String(readField("parentUnit") ?? "").trim(),
             remark: remarkValue instanceof Date ? "" : String(remarkValue ?? "").trim(),
@@ -225,8 +226,8 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
     if (!XLSX?.utils?.aoa_to_sheet || !XLSX?.writeFile) throw new Error("Excel 匯出元件尚未載入。");
     const mappingHeaders = [
         "舊單位代號", "舊單位名稱", "新單位代號", "新單位名稱", "對照判定", "SmartFlow換碼",
-        "說明", "新單位備註", "舊單位備註", "舊單位來源", "新單位來源",
-        "未分類單位代號", "未分類單位名稱", "未分類來源",
+        "說明", "新單位備註", "舊單位備註",
+        "未分類來源", "舊單位來源", "新單位來源",
         "舊來源識別", "新來源識別", "未分類來源識別",
         "多個舊單位指向同一新單位(公式)", "一個舊單位指向多個新單位(公式)", "人工確認(公式)", "資料衝突(公式)"
     ];
@@ -236,21 +237,31 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
         .map(({ row }) => row);
     const mappingSheet = XLSX.utils.aoa_to_sheet([mappingHeaders]);
     for (const row of sortedRows) {
+        const suggestedOldRecord = row.unclassifiedRecord && row.suggestedRole === "old"
+            ? row.unclassifiedRecord
+            : null;
+        const suggestedNewRecord = row.unclassifiedRecord && row.suggestedRole === "new"
+            ? row.unclassifiedRecord
+            : null;
+        const oldRecord = row.oldRecord ?? suggestedOldRecord;
+        const newRecord = row.newRecord ?? suggestedNewRecord;
         const dataRow = [
-            row.oldRecord?.normalizedCode ?? "",
-            row.oldRecord?.unitName ?? "",
-            row.newRecord?.normalizedCode ?? "",
-            row.newRecord?.unitName ?? "",
+            oldRecord ? oldRecord.normalizedCode || (suggestedOldRecord ? "（無代號）" : "") : "",
+            oldRecord ? oldRecord.unitName || (suggestedOldRecord ? "（無名稱）" : "") : "",
+            newRecord ? newRecord.normalizedCode || (suggestedNewRecord ? "（無代號）" : "") : "",
+            newRecord ? newRecord.unitName || (suggestedNewRecord ? "（無名稱）" : "") : "",
             row.judgment,
-            row.smartFlowUnchanged ? "免換碼" : row.oldRecord && row.newRecord ? "需確認／換碼" : "",
+            row.smartFlowUnchanged
+                ? "免換碼"
+                : row.oldRecord && row.newRecord
+                    ? "需確認／換碼"
+                    : row.renameWithoutSource ? "更名；舊代號待確認" : "",
             row.reason,
-            row.newRecord?.remark ?? "",
-            row.oldRecord?.remark ?? "",
+            newRecord?.remark ?? "",
+            oldRecord?.remark ?? "",
+            recordReference(row.unclassifiedRecord),
             recordReference(row.oldRecord),
             recordReference(row.newRecord),
-            row.unclassifiedRecord?.normalizedCode ?? "",
-            row.unclassifiedRecord?.unitName ?? "",
-            recordReference(row.unclassifiedRecord),
             sourceKey(row.oldRecord),
             sourceKey(row.newRecord),
             sourceKey(row.unclassifiedRecord),
@@ -264,19 +275,19 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
     const mappingLast = Math.max(2, sortedRows.length + 1);
     for (let index = 0; index < sortedRows.length; index += 1) {
         const excelRow = index + 2;
-        mappingSheet[`R${excelRow}`] = formulaCell(`IF(AND(A${excelRow}<>"",C${excelRow}<>""),COUNTIFS($C$2:$C$${mappingLast},C${excelRow},$A$2:$A$${mappingLast},"<>"),0)`, "n");
-        mappingSheet[`S${excelRow}`] = formulaCell(`IF(AND(A${excelRow}<>"",C${excelRow}<>""),COUNTIFS($A$2:$A$${mappingLast},A${excelRow},$C$2:$C$${mappingLast},"<>"),0)`, "n");
+        mappingSheet[`P${excelRow}`] = formulaCell(`IF(AND(A${excelRow}<>"",C${excelRow}<>""),COUNTIFS($C$2:$C$${mappingLast},C${excelRow},$A$2:$A$${mappingLast},"<>"),0)`, "n");
+        mappingSheet[`Q${excelRow}`] = formulaCell(`IF(AND(A${excelRow}<>"",C${excelRow}<>""),COUNTIFS($A$2:$A$${mappingLast},A${excelRow},$C$2:$C$${mappingLast},"<>"),0)`, "n");
     }
-    const mappingWidths = [17, 43, 17, 43, 31, 18, 74, 56, 56];
+    const mappingWidths = [17, 43, 17, 43, 31, 18, 74, 56, 56, 40, 40, 40];
     mappingSheet["!cols"] = mappingHeaders.map((header, index) => ({
         wch: mappingWidths[index] ?? 14,
-        hidden: index >= 9
+        hidden: index >= 12
     }));
-    mappingSheet["!autofilter"] = { ref: `A1:I${mappingLast}` };
+    mappingSheet["!autofilter"] = { ref: `A1:L${mappingLast}` };
     mappingSheet["!freeze"] = { xSplit: 2, ySplit: 1 };
 
     const mappingStyleRows = {
-        1: { styleId: 1, height: 28 }
+        1: { styleId: 1, height: 28, columnCount: 12 }
     };
     const mappingRowStyle = (row, index) => {
         if (row.conflict || row.judgment === "資料衝突" || (row.oldRecord && !row.newRecord && !row.unclassifiedRecord)) return 2;
@@ -345,7 +356,7 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
     const lastTestDataRow = Math.max(firstTestDataRow, testHeaderRow + records.length);
     for (let index = 0; index < records.length; index += 1) {
         const row = firstTestDataRow + index;
-        testSheet[`F${row}`] = formulaCell(`IF(COUNTIF('單位舊新對照'!$O:$Q,J${row})>0,"是","否")`);
+        testSheet[`F${row}`] = formulaCell(`IF(COUNTIF('單位舊新對照'!$M:$O,J${row})>0,"是","否")`);
         testSheet[`G${row}`] = formulaCell(`IF(E${row}="","否",IF(COUNTIF($E$${firstTestDataRow}:$E$${lastTestDataRow},E${row})>1,"是","否"))`);
         testSheet[`H${row}`] = formulaCell(`IF(OR(K${row}="old",K${row}="new"),"是","否")`);
         testSheet[`I${row}`] = formulaCell(`IF(OR(E${row}="",D${row}=""),"FAIL",IF(F${row}="否","FAIL",IF(OR(G${row}="是",H${row}="否",L${row}="是"),"WARNING","PASS")))`);
@@ -354,9 +365,9 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
         ["來源代號涵蓋", `IF(COUNTIF(I${firstTestDataRow}:I${lastTestDataRow},"FAIL")=0,"PASS","FAIL")`, "逐筆確認必要代號、名稱及來源資料出現在整理結果。"],
         ["重複代號", `IF(COUNTIF(G${firstTestDataRow}:G${lastTestDataRow},"是")=0,"PASS","FAIL")`, "任何重複代號均標示 FAIL，不自動消解。"],
         ["未處理來源資料", `IF(COUNTIF(H${firstTestDataRow}:H${lastTestDataRow},"否")=0,"PASS","FAIL")`, "待分類或缺少必要代號／名稱的資料標示 FAIL。"],
-        ["多個舊單位指向同一新單位", `IF(SUM('單位舊新對照'!$R$2:$R$${mappingLast})=0,"PASS","WARNING")`, "存在時需人工確認，不假設一對一。"],
-        ["一個舊單位指向多個新單位", `IF(SUM('單位舊新對照'!$S$2:$S$${mappingLast})=0,"PASS","WARNING")`, "存在時需人工確認，不假設一對一。"],
-        ["尚未確認的衝突", `IF(OR(COUNTIF('單位舊新對照'!$T$2:$T$${mappingLast},"否")>0,COUNTIF('單位舊新對照'!$U$2:$U$${mappingLast},"是")>0),"WARNING","PASS")`, "涵蓋疑似配對、待分類與資料衝突。"]
+        ["多個舊單位指向同一新單位", `IF(SUM('單位舊新對照'!$P$2:$P$${mappingLast})=0,"PASS","WARNING")`, "存在時需人工確認，不假設一對一。"],
+        ["一個舊單位指向多個新單位", `IF(SUM('單位舊新對照'!$Q$2:$Q$${mappingLast})=0,"PASS","WARNING")`, "存在時需人工確認，不假設一對一。"],
+        ["尚未確認的衝突", `IF(OR(COUNTIF('單位舊新對照'!$R$2:$R$${mappingLast},"否")>0,COUNTIF('單位舊新對照'!$S$2:$S$${mappingLast},"是")>0),"WARNING","PASS")`, "涵蓋疑似配對、待分類與資料衝突。"]
     ];
     for (let index = 0; index < summaryRows.length; index += 1) {
         const row = 6 + index;
@@ -406,7 +417,7 @@ export function exportWorkbook(XLSX, records, rows, checks, year) {
         workbook,
         stylePlan: {
             sheets: [
-                { columnCount: 9, rows: mappingStyleRows, freezePane: { xSplit: 2, ySplit: 1 } },
+                { columnCount: 12, rows: mappingStyleRows, freezePane: { xSplit: 2, ySplit: 1 } },
                 { columnCount: 12, rows: testStyleRows, freezePane: { xSplit: 3, ySplit: testHeaderRow } }
             ]
         }
